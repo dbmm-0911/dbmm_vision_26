@@ -1,0 +1,93 @@
+#pragma once
+
+#include "xy_mpc.hpp"
+#include "xyz_mpc.hpp"
+#include <cstdint>
+#include <optional>
+
+namespace ekf {
+
+struct GimbalConfig {
+    bool enabled = false;
+    MotionMpcConfig mpc{.horizon=20, .dt=0.05, .position_weight=80,
+                        .velocity_weight=1, .acceleration_weight=0.005, .max_iterations=600};
+    cv::Vec2d max_rate{3,2};                 // yaw、pitch，rad/s
+    cv::Vec2d max_acceleration{12,8};        // rad/s²
+    double min_pitch = -0.78;
+    double max_pitch = 0.78;
+    double min_target_distance = 0.2;
+    double feedback_filter_seconds = 0.06;
+    double command_delay_seconds = 0.03;
+    double timeout_seconds = 0.2;
+};
+
+struct GimbalState {
+    cv::Vec2d angle{};       // yaw 绕 +Z，pitch 向上为正；rad，yaw 连续展开。
+    cv::Vec2d rate{};        // rad/s
+};
+
+struct GimbalPlan {
+    cv::Vec2d acceleration{};
+    cv::Vec2d command_angle{};   // 绝对 yaw、向上为正的 pitch，rad。
+    std::vector<GimbalState> predicted;
+    std::vector<GimbalState> reference;
+    int iterations = 0;
+    bool converged = false;
+    bool pitch_limited = false;
+    bool recovering = false;
+};
+
+double unwrap_near(double angle, double previous);
+cv::Vec3d sight_direction(cv::Vec2d angle);
+// 世界坐标 +X 向前、+Y 向左、+Z 向上。返回位置角度及解析视线角速度。
+GimbalState line_of_sight(const XYZState& target, const XYZState& observer,
+                         double yaw_near, double min_distance = 0.2);
+
+class GimbalMpc {
+public:
+    explicit GimbalMpc(GimbalConfig config = {});
+    // target 对应未来 dt..horizon*dt；observer 为当前相机光心位置及平移速度。
+    GimbalPlan solve(const GimbalState& current, std::span<const XYZState> target,
+                     const XYZState& observer = {}) const;
+private:
+    GimbalConfig config_;
+    XYMpc solver_;
+};
+
+// MPC 规划连续的角度设定值，Talos PID 闭合实际角度环。
+// 已发出的指令状态独立推进，延迟/噪声的实际角速度不会反馈为新的指令速度。
+class GimbalFollower {
+public:
+    explicit GimbalFollower(GimbalConfig config = {}) : config_(config), solver_(config) {}
+    void reset();
+    // 返回空值表示尚未到下一控制周期；首次/超时重启时从实际角度静止起步。
+    std::optional<GimbalPlan> update(std::uint64_t command_timestamp_ns,
+        const GimbalState& feedback, std::span<const XYZState> target, const XYZState& observer = {});
+private:
+    GimbalConfig config_;
+    GimbalMpc solver_;
+    std::optional<GimbalState> command_;
+    GimbalPlan trajectory_;
+    std::uint64_t previous_ns_ = 0;
+};
+
+// 从同帧相机姿态估计云台视线及角速度。时间戳非递增或反馈间隔过长时拒绝/重置。
+class GimbalFeedback {
+public:
+    explicit GimbalFeedback(GimbalConfig config = {}) : config_(config) {}
+    void reset();
+    bool record(std::uint64_t timestamp_ns, const cv::Matx33d& optical_to_tracking,
+                cv::Vec3d camera_origin, std::optional<cv::Vec3d> pivot_origin = std::nullopt);
+    GimbalState state(double latency_seconds = 0) const;
+    XYZState observer(double latency_seconds = 0) const;
+    bool ready() const { return ready_; }
+private:
+    GimbalConfig config_;
+    GimbalState state_{};
+    XYZState observer_{};
+    std::optional<cv::Vec3d> previous_pivot_;
+    std::uint64_t previous_ns_ = 0;
+    bool ready_ = false;
+};
+
+}  // namespace ekf

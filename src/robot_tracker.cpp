@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <stdexcept>
 #include <opencv2/calib3d.hpp>
 
 namespace ekf {
@@ -74,7 +75,8 @@ double mahalanobis_squared(const Eigen::VectorXd& innovation, const Eigen::Matri
         ? result : std::numeric_limits<double>::infinity();
 }
 
-RobotTracker::RobotTracker(TrackerConfig config) : config_(config) {}
+RobotTracker::RobotTracker(TrackerConfig config) : config_(config),
+    stationary_detector_(config.stationary,{config.measurement_stddev[0],config.measurement_stddev[1],config.measurement_stddev[2]}) {}
 
 std::optional<PlateMatch> RobotTracker::initialize(
     const std::vector<PlateMeasurement>& observations) {
@@ -94,6 +96,10 @@ std::optional<PlateMatch> RobotTracker::initialize(
         return std::nullopt;
     }
     const auto& first = observations[*seed];
+    stationary_detector_.reset();
+    elapsed_seconds_ = 0;
+    last_constraint_seconds_.reset();
+    zero_motion_updates_ = 0;
 
     const auto& slot = config_.slots[config_.initial_slot];
     state_.setZero();
@@ -211,6 +217,9 @@ RobotState RobotTracker::predicted_state(double seconds) const {
 }
 
 void RobotTracker::predict(double seconds) {
+    if (!std::isfinite(seconds) || seconds < 0) throw std::invalid_argument("Invalid EKF prediction interval");
+    elapsed_seconds_ += seconds;
+    if (config_.stationary.enabled) stationary_detector_.advance(elapsed_seconds_);
     const auto f = transition(seconds);
     state_ = predicted_state(seconds);
     tilt_rate_ *= std::exp(-seconds / config_.tilt_rate_decay_seconds);
@@ -321,6 +330,7 @@ JointObservation RobotTracker::joint_observation(
     int start = 0;
     for (const auto& match : matches) {
         const auto& measurement = observations[match.observation];
+        result.stationary_measurements.push_back({match.slot,measurement.center,measurement.rotation});
         const auto& predicted = prediction[match.slot];
         const cv::Vec3d difference = measurement.center - predicted.center;
         for (int axis = 0; axis < kPositionSize; ++axis) {
@@ -352,6 +362,34 @@ bool RobotTracker::valid_radii(const RobotState& state) const {
 }
 
 bool RobotTracker::update(const JointObservation& joint) {
+    if (!correct(joint)) return false;
+    if (config_.stationary.enabled) {
+        if (stationary_detector_.observe(elapsed_seconds_,joint.stationary_measurements)) {
+            if (!last_constraint_seconds_ || elapsed_seconds_-*last_constraint_seconds_+1e-9 >= config_.stationary.constraint_interval) {
+                if (constrain_zero_motion()) ++zero_motion_updates_;
+                last_constraint_seconds_ = elapsed_seconds_;
+            }
+        } else last_constraint_seconds_.reset();
+    }
+    record_tilt_sample(joint.has_orientation);
+    return true;
+}
+
+bool RobotTracker::constrain_zero_motion() {
+    JointObservation zero;
+    zero.innovation = -state_.segment<6>(3);
+    zero.jacobian = Eigen::MatrixXd::Zero(6,kStateSize);
+    zero.jacobian.block<6,6>(0,3).setIdentity();
+    zero.noise = Eigen::MatrixXd::Zero(6,6);
+    for (int axis = 0; axis < 6; ++axis) {
+        const double sigma = axis < 3 ? config_.stationary.velocity_stddev : config_.stationary.acceleration_stddev;
+        zero.noise(axis,axis) = sigma*sigma;
+    }
+    zero.covariance = covariance_for(zero.jacobian,zero.noise);
+    return correct(zero);
+}
+
+bool RobotTracker::correct(const JointObservation& joint) {
     // 通过线性求解计算卡尔曼增益。先验证修正量和几何半径，再提交状态与协方差。
     const Eigen::LLT<Eigen::MatrixXd> factor(joint.covariance);
     if (factor.info() != Eigen::Success) {
@@ -376,7 +414,6 @@ bool RobotTracker::update(const JointObservation& joint) {
     }
     covariance_ = symmetric;
     state_ = posterior;
-    record_tilt_sample(joint.has_orientation);
     return true;
 }
 

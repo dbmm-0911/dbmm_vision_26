@@ -25,9 +25,13 @@ add_executable(EKF
     src/observation_frame.cpp
     src/plate_association.cpp
     src/pnp_solver.cpp
-    src/robot_tracker.cpp
     src/simulator_frame_reader.cpp
 )
+
+add_library(robot_tracking src/robot_tracker.cpp src/stationary_detector.cpp)
+target_include_directories(robot_tracking PUBLIC ${PROJECT_SOURCE_DIR}/include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(robot_tracking PUBLIC Eigen3::Eigen opencv_core opencv_calib3d)
+target_link_libraries(EKF PRIVATE robot_tracking)
 
 target_include_directories(EKF
     PRIVATE
@@ -102,7 +106,15 @@ add_executable(xy_motion_demo examples/xy_motion_demo.cpp)
 target_link_libraries(xy_motion_demo PRIVATE xy_mpc opencv_highgui opencv_imgproc opencv_imgcodecs)
 
 include(CTest)
+add_executable(stationary_ab experiments/stationary_ab.cpp src/app_config.cpp)
+target_link_libraries(stationary_ab PRIVATE robot_tracking gimbal_mpc)
+target_compile_definitions(stationary_ab PRIVATE EKF_EXPERIMENT_CONFIG_PATH="${PROJECT_SOURCE_DIR}/yaml/ekf.yaml")
+
 if(BUILD_TESTING)
+    add_executable(stationary_detector_test tests/stationary_detector_test.cpp)
+    target_link_libraries(stationary_detector_test PRIVATE robot_tracking)
+    add_test(NAME stationary_detector_test COMMAND stationary_detector_test)
+    add_test(NAME stationary_ab_test COMMAND stationary_ab --test)
     add_executable(gimbal_closed_loop_test tests/gimbal_closed_loop_test.cpp)
     target_link_libraries(gimbal_closed_loop_test PRIVATE gimbal_mpc)
     add_test(NAME gimbal_closed_loop_test COMMAND gimbal_closed_loop_test)

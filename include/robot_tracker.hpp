@@ -6,6 +6,7 @@
 #include <optional>
 #include <vector>
 #include <opencv2/core.hpp>
+#include "stationary_detector.hpp"
 
 namespace ekf {
 
@@ -61,6 +62,7 @@ struct TrackerConfig {
     double tilt_rate_decay_seconds;
     double min_radius;
     double max_radius;
+    StationaryConfig stationary;
 };
 
 double wrap_angle(double angle);
@@ -75,6 +77,7 @@ struct JointObservation {
     // 联合创新协方差 S = H·P·Hᵀ + R，同时用于关联检验与计算增益。
     Eigen::MatrixXd covariance;
     bool has_orientation = false;
+    std::vector<StationaryMeasurement> stationary_measurements;
 };
 
 /// 维护底盘运动状态与装甲板几何量，支持逐帧预测和多观测联合更新。
@@ -86,6 +89,8 @@ public:
     std::optional<PlateMatch> initialize(const std::vector<PlateMeasurement>& observations);
     void predict(double seconds);
     bool update(const JointObservation& joint);
+    bool stationary() const { return stationary_detector_.stationary(); }
+    std::size_t zero_motion_updates() const { return zero_motion_updates_; }
 
     /// 读取当前或向前外推指定秒数后的槽位预测，不改变滤波状态。调用前须初始化。
     std::array<PredictedPlate, 4> plates(double seconds = 0.0) const;
@@ -105,8 +110,14 @@ private:
     void record_tilt_sample(bool has_orientation);
     PredictedPlate plate(const RobotState& state, std::size_t slot) const;
     bool valid_radii(const RobotState& state) const;
+    bool correct(const JointObservation& joint);
+    bool constrain_zero_motion();
 
     TrackerConfig config_;
+    StationaryDetector stationary_detector_;
+    double elapsed_seconds_ = 0;
+    std::optional<double> last_constraint_seconds_;
+    std::size_t zero_motion_updates_ = 0;
     RobotState state_ = RobotState::Zero();
     RobotCovariance covariance_ = RobotCovariance::Zero();
     std::optional<int> height_group_;

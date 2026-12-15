@@ -732,9 +732,11 @@ int main(int argc, char** argv) {
 
                 const std::string common_status = cv::format("FPS: %.1f  Frame: %llu", fps,
                     static_cast<unsigned long long>(frame.sequence));
-                const auto detail = has_prediction && camera
+                auto detail = has_prediction && camera
                     ? cv::format("  Prediction: %.1f ms  Matches: %zu", latency * 1000, associated)
                     : cv::format("  Processing: %.1f ms", latency * 1000);
+                if (has_prediction && config.tracker.stationary.enabled)
+                    detail += tracker.stationary() ? "  Target: stationary" : "  Target: moving / checking";
                 const cv::Mat suffix = has_prediction ? cv::Mat{} : not_tracking;
                 const auto model_status = common_status + detail + (camera ? "" : "  Pose unavailable");
                 ekf::draw_status(overlay, model_status, config.style, suffix);

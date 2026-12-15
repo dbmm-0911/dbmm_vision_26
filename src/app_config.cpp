@@ -287,6 +287,31 @@ AppConfig load_config(const std::filesystem::path& path) {
         ? 0.25 : scalar(tracker, "tilt_rate_decay_seconds", kPositive);
     config.tracker.min_radius = scalar(tracker, "min_radius_m", kPositive);
     config.tracker.max_radius = scalar(tracker, "max_radius_m", config.tracker.min_radius);
+    if (!tracker["stationary"].empty()) {
+        const auto stationary = mapping(tracker,"stationary");
+        auto& s = config.tracker.stationary;
+        if (!stationary["enabled"].empty()) s.enabled = integer(stationary,"enabled",0,1) != 0;
+        const auto option = [&](const char* key, double& value, double min = kPositive) {
+            if (!stationary[key].empty()) value = scalar(stationary,key,min);
+        };
+        option("window_seconds",s.window_seconds);
+        option("enter_seconds",s.enter_seconds,0);
+        option("max_gap_seconds",s.max_gap_seconds);
+        option("enter_speed_mps",s.enter_speed);
+        option("exit_speed_mps",s.exit_speed);
+        option("enter_displacement_m",s.enter_displacement);
+        option("exit_displacement_m",s.exit_displacement);
+        option("recent_seconds",s.recent_seconds);
+        option("exit_seconds",s.exit_seconds);
+        option("enter_angular_speed_radps",s.enter_angular_speed);
+        option("exit_angular_speed_radps",s.exit_angular_speed);
+        option("max_normalized_scatter",s.max_normalized_scatter);
+        option("velocity_stddev_mps",s.velocity_stddev);
+        option("acceleration_stddev_mps2",s.acceleration_stddev);
+        option("constraint_interval_seconds",s.constraint_interval);
+        const StationaryDetector validate(s,{config.tracker.measurement_stddev[0],
+            config.tracker.measurement_stddev[1],config.tracker.measurement_stddev[2]});
+    }
     const double r1 = config.tracker.geometry_mean[0];
     const double r2 = r1 + config.tracker.geometry_mean[1];
     if (r1 < config.tracker.min_radius || r2 < config.tracker.min_radius ||

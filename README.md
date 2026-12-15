@@ -14,6 +14,7 @@
 | `src/observation_frame.cpp` | 将相机光学坐标系下的结果转换到跟踪坐标系 |
 | `src/plate_association.cpp` | 将每帧检测匹配到四个预测槽位 |
 | `src/robot_tracker.cpp` | 机器人运动状态的 EKF 初始化、预测和更新 |
+| `src/stationary_detector.cpp` | 同槽位原始观测的静止检测；实验分支中融合软零速/零加速度约束 |
 | `include/motion_mpc.hpp`、`src/motion_mpc_impl.hpp` | 二维、三维共用的约束 MPC 求解器 |
 | `src/xyz_simulation.cpp` | 三维平台滚动预测、时间重采样和轨迹面板 |
 | `src/gimbal_mpc.cpp`、`src/gimbal_view.cpp` | 三维视线到角度参考、云台反馈、角度 MPC 与面板 |
@@ -169,6 +170,19 @@ EKF_TIMING_CSV=/tmp/ekf-timing.csv ./build/EKF
 - `gimbal`：云台控制开关、预测域、角速度/角加速度约束、俯仰范围、延迟和反馈参数。
 - `display`：颜色、绘图样式、窗口数量及刷新上限。
 - `runtime`：流水线、推理限频、帧超时和跟踪超时。
+
+## 静止检测与零运动约束实验
+
+当前分支 `experiment/stationary-zupt` 在独立工作区进行 A/B 测试。`tracker.stationary.enabled: 1` 启用原始世界坐标窗口静止检测，以及 20 Hz 的软零速度、零加速度观测；设为 `0` 恢复同一代码中的基线行为。原有过程噪声和真实观测噪声保持一致。
+
+```bash
+cmake --build build --target stationary_ab stationary_detector_test -j4
+./build/stationary_ab --seeds 10 --first-seed 100 --output experiments/results/stationary_ab
+python3 experiments/plot_stationary_ab.py experiments/results/stationary_ab
+ctest --test-dir build --output-on-failure
+```
+
+对照使用同一组合成 PnP 后观测，覆盖单板/双板、不同噪声、采样抖动、起停、缓慢平移和原地旋转。统计同时报告抖动标准差、相对真值的 RMSE、偏差和约束解除延迟。单板下虽然曲线更平稳，但偏差和起步迟滞可能增大；不能仅凭抖动下降判断定位更准。完整方法、逐帧 CSV 和图见 [实验报告](experiments/results/stationary_ab/REPORT.md)。本次不是 Talos 真实图像实测。
 
 ## Talos 云台 MPC 跟随
 

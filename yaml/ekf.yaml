@@ -77,6 +77,23 @@ tracker:
   tilt_rate_decay_seconds: 0.25  # 俯仰/横滚速率估计的指数衰减时间常数，秒。调小使无新姿态时速率更快回零。
   min_radius_m: 0.05  # 允许的装甲板最小底盘半径，米。更新若使任一组半径低于此值将被拒绝。
   max_radius_m: 0.60  # 允许的装甲板最大底盘半径，米。应覆盖机器人真实尺寸及合理波动，过窄会拒绝滤波更新。
+  stationary:
+    enabled: 1  # 仅实验分支默认启用。设为 0 得到同一实现中的基线滤波器。
+    window_seconds: 1.0
+    enter_seconds: 0.2
+    max_gap_seconds: 0.15
+    enter_speed_mps: 0.035
+    exit_speed_mps: 0.08
+    enter_displacement_m: 0.02
+    exit_displacement_m: 0.04
+    recent_seconds: 0.15
+    exit_seconds: 0.05
+    enter_angular_speed_radps: 0.10
+    exit_angular_speed_radps: 0.20
+    max_normalized_scatter: 2.5
+    velocity_stddev_mps: 0.02  # 软零速观测，不直接清零速度或协方差。
+    acceleration_stddev_mps2: 0.08
+    constraint_interval_seconds: 0.05
 
 association:
   chi_square_limits: [11.345, 13.277, 15.086, 16.812, 18.475, 20.090, 21.666,

@@ -1,0 +1,37 @@
+{
+  "passed": false,
+  "frames": 3545,
+  "visible_frames": 1874,
+  "first_failures": {
+    "visible_observation_gap": {
+      "timestamp_ns": "1797490532529107828",
+      "sequence": "2270"
+    },
+    "visible_track_reset": {
+      "timestamp_ns": "1797490549486615709",
+      "sequence": "4424"
+    },
+    "sustained_runaway": {
+      "timestamp_ns": "1797490551204760931",
+      "sequence": "4671"
+    }
+  },
+  "max_visible_observation_age_s": 1.7992902750000002,
+  "failures": [
+    "sustained_runaway",
+    "visible_observation_gap",
+    "visible_track_reset"
+  ],
+  "incomplete": [
+    "required_speed_not_reached"
+  ],
+  "accuracy_is_gate": false,
+  "motion_speed": {
+    "required_mps": 1.5,
+    "window_s": 0.1,
+    "max_mps": 0.8433346978709231,
+    "p95_mps": 0.7816584930661232,
+    "time_at_90_percent_s": 0.0
+  },
+  "scope": "single run; campaign still requires three repetitions per scenario; no deliberate occlusion"
+}

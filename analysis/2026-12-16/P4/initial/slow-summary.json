@@ -1,0 +1,128 @@
+{
+  "scenario": "slow",
+  "run": "/home/dbmm/code/EKF/build/p4-live/slow-v1",
+  "events": {
+    "scenario": "slow",
+    "configured_spin_radps": 0.4,
+    "firing_enabled": false,
+    "events": [
+      {
+        "name": "simulator_start",
+        "timestamp_ns": "1797432427523155302"
+      },
+      {
+        "name": "ekf_start",
+        "timestamp_ns": "1797432430007966512"
+      },
+      {
+        "name": "warmup_end",
+        "timestamp_ns": "1797432437008476017"
+      },
+      {
+        "name": "spin_start",
+        "timestamp_ns": "1797432437355059492"
+      },
+      {
+        "name": "motion_end",
+        "timestamp_ns": "1797432455355172527"
+      },
+      {
+        "name": "run_end",
+        "timestamp_ns": "1797432457698267890"
+      }
+    ],
+    "simulator_session": "/home/dbmm/code/EKF/build/p4-live/slow-v1/simulator/session-1797432427780335594",
+    "initial_framing": {
+      "sent_ns": "1797432429201160298",
+      "mode": "initial_alignment_only",
+      "scene_sequence": "170",
+      "target_id": "8589933502",
+      "yaw_rad": 0.001092572319401912,
+      "pitch_rad": -0.06716692077587391
+    },
+    "completed": true
+  },
+  "truth_usage": "initial_framing_before_EKF_and_offline_evaluation_only",
+  "firing_enabled": false,
+  "motion_duration_s": 18.34669651,
+  "frames": 1081,
+  "updated_frames": 1051,
+  "update_fraction": 0.9722479185938946,
+  "track_reinitializations_during_motion": 0,
+  "max_observation_age_s": 0.11547884600000001,
+  "interruption_duration_s": {
+    "count": 11,
+    "median": 0.024563059,
+    "p95": 0.1123757595,
+    "max": 0.117626955
+  },
+  "tracking_status_counts": {
+    "updated": 1051,
+    "predicted": 30
+  },
+  "candidate_sources": {
+    "geometric": 1029,
+    "neural": 23
+  },
+  "slot_matches": {
+    "0": 352,
+    "3": 249,
+    "2": 224,
+    "1": 227
+  },
+  "control_ticks": 367,
+  "sent_commands": 367,
+  "control_status_counts": {
+    "Tracking aim reference / actuator MPC": 367
+  },
+  "center_xy_error_m": {
+    "count": 1081,
+    "median": 0.07260969959339329,
+    "p95": 0.10452153251185532,
+    "max": 0.12661632617323237
+  },
+  "matched_plate_error_m": {
+    "count": 1051,
+    "median": 0.05196487284575398,
+    "p95": 0.10459653944150984,
+    "max": 0.19005398022145434
+  },
+  "reference_tracking_error_deg": {
+    "count": 367,
+    "median": 0.1461749698444835,
+    "p95": 2.3387671224876105,
+    "max": 3.2281171037579504
+  },
+  "target_absolute_yaw_rate_radps": {
+    "count": 1081,
+    "median": 0.39999995,
+    "p95": 0.40004826,
+    "max": 0.40013012
+  },
+  "yaw_rate_absolute_error_radps": {
+    "count": 1081,
+    "median": 0.13547178110357022,
+    "p95": 0.9893311388478183,
+    "max": 1.622774208942635
+  },
+  "target_speed_mps": {
+    "count": 1081,
+    "median": 4.547508203201813e-13,
+    "p95": 1.1370695873336574e-12,
+    "max": 1.8332002582610585e-12
+  },
+  "target_translation_span_m": 0.0,
+  "frame_age_s": {
+    "count": 367,
+    "median": 0.041678572,
+    "p95": 0.0524197635,
+    "max": 0.071979824
+  },
+  "mpc_solve_ms": {
+    "count": 367,
+    "median": 0.464874,
+    "p95": 1.5477005,
+    "max": 3.433499
+  },
+  "continuous_control_pass": true
+}

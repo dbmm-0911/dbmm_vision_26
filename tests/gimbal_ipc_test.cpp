@@ -85,4 +85,10 @@ int main() {
     check(buffer.slots[index].distance_m == -1 && buffer.slots[index].fire_advice == 0);
     check(std::memcmp(before.data(),fixture.meta,1536) == 0);
     check(std::memcmp(before.data()+1728,reinterpret_cast<unsigned char*>(fixture.meta)+1728,3712-1728) == 0);
+    bool refused=false;try{reader.command_gimbal(1002,{},1,true);}catch(const std::invalid_argument&){refused=true;}check(refused);
+    const auto epoch=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    fixture.meta->runtime.timestamp_ns=epoch;fixture.meta->runtime.following=1;fixture.meta->runtime.telemetry_version=1;fixture.meta->runtime.capabilities=3;
+    reader.command_gimbal(epoch+1000,{},1,true);const auto shot_index=state.load(std::memory_order_acquire)&kIndexMask;check(buffer.slots[shot_index].fire_advice==1);
+    fixture.meta->runtime.capabilities=2;refused=false;try{reader.command_gimbal(epoch+2000,{},1,true);}catch(const std::invalid_argument&){refused=true;}check(refused);
+
 }

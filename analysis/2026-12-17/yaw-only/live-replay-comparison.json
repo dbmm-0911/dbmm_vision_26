@@ -1,0 +1,14 @@
+{
+  "baseline": {
+    "frames": 3529,
+    "updates": 2746,
+    "initializations": 7,
+    "max_update_gap_s": 2.021166569
+  },
+  "yaw_only": {
+    "frames": 3529,
+    "updates": 2764,
+    "initializations": 7,
+    "max_update_gap_s": 2.021166569
+  }
+}

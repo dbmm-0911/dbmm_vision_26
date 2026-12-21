@@ -1,0 +1,130 @@
+{
+  "scenario": "fast",
+  "run": "/home/dbmm/code/EKF/build/p4-live/fast-v2",
+  "events": {
+    "scenario": "fast",
+    "configured_spin_radps": 3.0,
+    "firing_enabled": false,
+    "events": [
+      {
+        "name": "simulator_start",
+        "timestamp_ns": "1797433390521699095"
+      },
+      {
+        "name": "ekf_start",
+        "timestamp_ns": "1797433393103452310"
+      },
+      {
+        "name": "warmup_end",
+        "timestamp_ns": "1797433400103582482"
+      },
+      {
+        "name": "spin_start",
+        "timestamp_ns": "1797433400452965370"
+      },
+      {
+        "name": "motion_end",
+        "timestamp_ns": "1797433418454163012"
+      },
+      {
+        "name": "run_end",
+        "timestamp_ns": "1797433420799486931"
+      }
+    ],
+    "simulator_session": "/home/dbmm/code/EKF/build/p4-live/fast-v2/simulator/session-1797433390746751738",
+    "initial_framing": {
+      "sent_ns": "1797433392296391593",
+      "mode": "initial_alignment_only",
+      "scene_sequence": "170",
+      "target_id": "8589933502",
+      "yaw_rad": 0.001092578660458388,
+      "pitch_rad": -0.06716735035462269
+    },
+    "completed": true
+  },
+  "truth_usage": "initial_framing_before_EKF_and_offline_evaluation_only",
+  "firing_enabled": false,
+  "exact_frame_truth_missing": 0,
+  "motion_duration_s": 18.350580530000002,
+  "frames": 1082,
+  "updated_frames": 1079,
+  "update_fraction": 0.9972273567467652,
+  "track_reinitializations_during_motion": 0,
+  "max_observation_age_s": 0.015586364,
+  "interruption_duration_s": {
+    "count": 3,
+    "median": 0.016823839,
+    "p95": 0.0211106812,
+    "max": 0.021586997
+  },
+  "tracking_status_counts": {
+    "updated": 1079,
+    "predicted": 3
+  },
+  "candidate_sources": {
+    "geometric": 1177,
+    "neural": 22
+  },
+  "slot_matches": {
+    "0": 299,
+    "3": 316,
+    "2": 298,
+    "1": 278
+  },
+  "control_ticks": 367,
+  "sent_commands": 367,
+  "control_status_counts": {
+    "Tracking aim reference / actuator MPC": 367
+  },
+  "center_xy_error_m": {
+    "count": 1082,
+    "median": 0.05955056832990366,
+    "p95": 0.0884515388980025,
+    "max": 0.10566760435477131
+  },
+  "matched_plate_error_m": {
+    "count": 1079,
+    "median": 0.057099841529750374,
+    "p95": 0.11186020423013346,
+    "max": 0.19186193308934735
+  },
+  "reference_tracking_error_deg": {
+    "count": 367,
+    "median": 0.7927105174491372,
+    "p95": 3.527785406561255,
+    "max": 3.937642179559284
+  },
+  "target_absolute_yaw_rate_radps": {
+    "count": 1082,
+    "median": 3.0000007,
+    "p95": 3.00021308,
+    "max": 3.000383
+  },
+  "yaw_rate_absolute_error_radps": {
+    "count": 1082,
+    "median": 0.27614392777042407,
+    "p95": 0.7958487851573857,
+    "max": 1.4758587092890527
+  },
+  "target_speed_estimation_window_s": 0.1,
+  "target_speed_mps": {
+    "count": 1082,
+    "median": 0.0,
+    "p95": 0.0,
+    "max": 0.0
+  },
+  "target_translation_span_m": 0.0,
+  "frame_age_s": {
+    "count": 367,
+    "median": 0.046322791,
+    "p95": 0.0575419371,
+    "max": 0.072057258
+  },
+  "mpc_solve_ms": {
+    "count": 367,
+    "median": 0.323755,
+    "p95": 0.49711009999999994,
+    "max": 1.272643
+  },
+  "continuous_control_pass": true
+}

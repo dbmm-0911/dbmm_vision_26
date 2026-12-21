@@ -1,0 +1,9 @@
+67146 slot 0 yaw_delta_deg 40.1426 pos_d2 10.4631 joint_d2 26.8255
+67146 slot 1 yaw_delta_deg -49.6294 pos_d2 7.43503 joint_d2 38.1852
+67149 slot 0 yaw_delta_deg 47.7208 pos_d2 10.3561 joint_d2 34.5954
+67149 slot 1 yaw_delta_deg -42.0511 pos_d2 4.83981 joint_d2 26.6961
+67151 slot 0 yaw_delta_deg 51.7602 pos_d2 10.4123 joint_d2 36.7365
+67151 slot 1 yaw_delta_deg -38.0117 pos_d2 2.99274 joint_d2 19.2871
+67153 slot 0 yaw_delta_deg 58.688 pos_d2 9.92336 joint_d2 39.862
+67153 slot 1 yaw_delta_deg -31.084 pos_d2 2.12701 joint_d2 11.4735
+frames=661 updated=103 missing=558 resets=1 max_observation_age_s=0.66581

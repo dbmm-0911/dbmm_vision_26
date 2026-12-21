@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gimbal_telemetry.hpp"
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -40,6 +41,8 @@ struct SimulatorFrame {
     std::optional<SimulatorPose> axis_origin;
     std::optional<SimulatorPose> gimbal_pose;
     std::optional<SimulatorPose> camera_pose;
+    std::optional<SimulatorPose> muzzle_pose;
+    std::optional<GimbalTelemetry> actuator;
 };
 
 /// 管理 Talos 共享内存映射，读取图像并匹配同帧位姿。
@@ -57,8 +60,8 @@ public:
     bool wait_for_frame(SimulatorFrame& frame, std::chrono::milliseconds timeout);
 
     /// 发送绝对 yaw 和向上为正的 pitch，rad；distance=-1 解除跟随。仅支持单个命令写端。
-    /// 写入 Talos 命令槽位，fire_advice 始终为 0。
-    void command_gimbal(std::uint64_t timestamp_ns, cv::Vec2d angle, double distance_m);
+    /// fire=true 仅在新鲜、明确授权的仿真器遥测握手后可写入；默认不发射。
+    void command_gimbal(std::uint64_t timestamp_ns, cv::Vec2d angle, double distance_m,bool fire=false);
 
 private:
     SimulatorConfig config_;
@@ -70,6 +73,7 @@ private:
     std::uint8_t read_index_ = 2;
     std::uint8_t pose_read_indices_[4] = {2, 2, 2, 2};
     std::array<std::optional<SimulatorPose>, 4> cached_poses_;
+    std::optional<GimbalTelemetry> cached_actuator_;
 };
 
 }  // namespace ekf

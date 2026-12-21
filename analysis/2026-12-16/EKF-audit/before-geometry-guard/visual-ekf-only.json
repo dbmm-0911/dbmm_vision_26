@@ -1,0 +1,91 @@
+{
+  "mode": "fixed_camera_real_RGB_EKF_only",
+  "events": {
+    "scenario": "fast",
+    "configured_spin_radps": 3.0,
+    "firing_enabled": false,
+    "ekf_only": true,
+    "events": [
+      {
+        "name": "simulator_start",
+        "timestamp_ns": "1797434276863517863"
+      },
+      {
+        "name": "ekf_start",
+        "timestamp_ns": "1797434279539914368"
+      },
+      {
+        "name": "warmup_end",
+        "timestamp_ns": "1797434286540420286"
+      },
+      {
+        "name": "spin_start",
+        "timestamp_ns": "1797434286885804241"
+      },
+      {
+        "name": "motion_end",
+        "timestamp_ns": "1797434304885922120"
+      },
+      {
+        "name": "run_end",
+        "timestamp_ns": "1797434307232388624"
+      }
+    ],
+    "simulator_session": "/home/dbmm/code/EKF/build/ekf-only-fast/simulator/session-1797434277101223990",
+    "initial_framing": {
+      "sent_ns": "1797434278733631953",
+      "mode": "initial_alignment_only",
+      "scene_sequence": "208",
+      "target_id": "8589933501",
+      "yaw_rad": 0.0010925833021284408,
+      "pitch_rad": -0.06716766213361457
+    },
+    "completed": true
+  },
+  "motion_frames": 1093,
+  "exact_truth_missing": 0,
+  "post_start_gimbal_commands": 0,
+  "shots": 0,
+  "aim_or_mpc_computed": false,
+  "status_counts": {
+    "updated": 867,
+    "predicted": 225,
+    "initialized": 1
+  },
+  "center_reference": "asset-fitted symmetry center at group0 plate height; XY gauge invariant on flat floor",
+  "center_xy_error_m": {
+    "count": 1093,
+    "mean": 0.12745185837060607,
+    "median": 0.06504438792325472,
+    "p95": 0.39550336272844655,
+    "max": 1.741571107638115
+  },
+  "center_xy_normalized_error_squared": {
+    "count": 1093,
+    "mean": 34.073134432556124,
+    "median": 8.590140066538602,
+    "p95": 174.9484982783641,
+    "max": 573.5114474768034
+  },
+  "yaw_rate_absolute_error_radps": {
+    "count": 1093,
+    "mean": 1.3878483907070087,
+    "median": 0.3596952923725758,
+    "p95": 5.710195776754693,
+    "max": 13.646888734217473
+  },
+  "matched_PnP_error_m": {
+    "count": 868,
+    "mean": 0.05568332230306847,
+    "median": 0.05339099596628373,
+    "p95": 0.10794126805342691,
+    "max": 0.14437895724968716
+  },
+  "observation_age_s": {
+    "count": 1093,
+    "mean": 0.05171979629734676,
+    "median": 0.0,
+    "p95": 0.3615104717999982,
+    "max": 0.9798352530000001
+  }
+}

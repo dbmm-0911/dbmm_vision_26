@@ -1,0 +1,62 @@
+{
+  "direct-20ms": {
+    "hz": 19.998522704128213,
+    "command_hz": 19.948526397367893,
+    "commands": 399,
+    "shots": 75,
+    "hits": 75,
+    "requests": 76,
+    "min_request_ms": 47.272163,
+    "hit_rate": 1.0,
+    "fire_hz": 3.74972300702404,
+    "window_ms": 54.348130028571425,
+    "tracking": {
+      "updated": 2101,
+      "predicted": 34
+    },
+    "hold_ticks": 0,
+    "median_yaw_delta_deg": 2.782420559932136,
+    "distance": 1.9814601741635425,
+    "qp_errors": 0
+  },
+  "direct-500hz": {
+    "hz": 492.8374023367401,
+    "command_hz": 455.13836598065797,
+    "commands": 9103,
+    "shots": 0,
+    "hits": 0,
+    "requests": 0,
+    "min_request_ms": null,
+    "hit_rate": null,
+    "fire_hz": 0.0,
+    "window_ms": null,
+    "tracking": {
+      "updated": 540,
+      "predicted": 1589
+    },
+    "hold_ticks": 0,
+    "median_yaw_delta_deg": 27.25241357196626,
+    "distance": 1.981501967532821,
+    "qp_errors": 0
+  },
+  "multirate": {
+    "hz": 488.79836766630524,
+    "command_hz": 487.1985366582944,
+    "commands": 9745,
+    "shots": 64,
+    "hits": 64,
+    "requests": 355,
+    "min_request_ms": 20.062002,
+    "hit_rate": 1.0,
+    "fire_hz": 3.199662016021636,
+    "window_ms": 15.90902995522388,
+    "tracking": {
+      "updated": 2080,
+      "predicted": 31
+    },
+    "hold_ticks": 0,
+    "median_yaw_delta_deg": 1.6683604074547806,
+    "distance": 2.109001873407245,
+    "qp_errors": 31
+  }
+}

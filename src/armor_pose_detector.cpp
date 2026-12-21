@@ -1,5 +1,6 @@
 // 模块：YOLO11 装甲板角点检测。不同推理后端共享图像预处理、候选解码和灯条精修。
 #include "armor_pose_detector.hpp"
+#include "light_bar_refinement.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -331,6 +332,12 @@ std::vector<ArmorDetection> ArmorPoseDetector::infer(
     timings.forward_finished = Clock::now();
 
     auto detections = decode(output, input, bgr.size());
+    for(auto geometric:detect_light_pairs(bgr,config_.light_bar)){
+        bool merged=false;
+        for(auto& d:detections){const double intersection=(d.box&geometric.box).area();if(intersection/std::max(1.,double(std::min(d.box.area(),geometric.box.area())))>.4){
+            d.keypoints=geometric.keypoints;d.keypoint_confidence=geometric.keypoint_confidence;d.light_refined=true;d.light_color=geometric.light_color;merged=true;break;}}
+        if(!merged)detections.push_back(geometric);
+    }
     timings.decode_ms = elapsed_ms(timings.forward_finished);
     return detections;
 }
@@ -355,86 +362,8 @@ void ArmorPoseDetector::make_letterbox(const cv::Mat& source, PreparedInput& inp
 }
 
 std::vector<ArmorDetection> ArmorPoseDetector::decode(const cv::Mat& output,
-                                                       const PreparedInput& input,
-                                                       cv::Size source_size) const {
-    if (output.empty() || output.dims < 2 || output.dims > 3) {
-        throw std::runtime_error("unexpected YOLO pose output rank");
-    }
-    // 每个候选固定含 17 个值，候选数 N 由模型输出决定。支持 [1, 17, N] 和 [1, N, 17]。
-    const int rows = output.dims == 3 ? output.size[1] : output.size[0];
-    const int columns = output.dims == 3 ? output.size[2] : output.size[1];
-    const bool channels_first = rows == kPredictionWidth;
-    if (!channels_first && columns != kPredictionWidth) {
-        throw std::runtime_error("unexpected YOLO pose output shape (expected 17 values per candidate)");
-    }
-    const int candidate_count = channels_first ? columns : rows;
-    const float* values = output.ptr<float>();
-    // 统一访问候选维优先和属性维优先两种布局，后续解码共用同一套逻辑。
-    const auto at = [&](int candidate, int channel) {
-        return channels_first ? values[channel * candidate_count + candidate]
-                              : values[candidate * kPredictionWidth + channel];
-    };
-
-    std::vector<cv::Rect> boxes;
-    std::vector<float> scores;
-    std::vector<std::array<cv::Point2f, kKeypointCount>> keypoints;
-    for (int i = 0; i < candidate_count; ++i) {
-        const float confidence = at(i, 4);
-        if (!std::isfinite(confidence) || confidence < config_.confidence_threshold) {
-            continue;
-        }
-        // 坐标先减去填边再除以缩放比例，宽高只需要除以缩放比例。
-        const float center_x = (at(i, 0) - input.pad_x_) / input.scale_;
-        const float center_y = (at(i, 1) - input.pad_y_) / input.scale_;
-        const float width = at(i, 2) / input.scale_;
-        const float height = at(i, 3) / input.scale_;
-        const int left = std::clamp(static_cast<int>(std::round(center_x - width / 2)),
-                                    0, source_size.width - 1);
-        const int top = std::clamp(static_cast<int>(std::round(center_y - height / 2)),
-                                   0, source_size.height - 1);
-        const int right = std::clamp(static_cast<int>(std::round(center_x + width / 2)),
-                                     0, source_size.width - 1);
-        const int bottom = std::clamp(static_cast<int>(std::round(center_y + height / 2)),
-                                      0, source_size.height - 1);
-        if (right <= left || bottom <= top) {
-            continue;
-        }
-
-        boxes.emplace_back(left, top, right - left, bottom - top);
-        scores.push_back(confidence);
-        std::array<cv::Point2f, kKeypointCount> points;
-        for (int keypoint = 0; keypoint < kKeypointCount; ++keypoint) {
-            const int base = 5 + keypoint * kValuesPerKeypoint;
-            points[keypoint] = {
-                (at(i, base) - input.pad_x_) / input.scale_,
-                (at(i, base + 1) - input.pad_y_) / input.scale_};
-        }
-        keypoints.push_back(points);
-    }
-
-    // 非极大值抑制（NMS）在映射回原图的检测框上去除重叠候选。
-    std::vector<int> kept;
-    cv::dnn::NMSBoxes(boxes, scores, config_.confidence_threshold, config_.nms_threshold, kept);
-    std::vector<ArmorDetection> detections;
-    detections.reserve(kept.size());
-    // NMS 返回的是过滤后候选的下标，框、角点与分数均按同一批索引读取。
-    for (const int index : kept) {
-        ArmorDetection detection;
-        detection.confidence = scores[index];
-        detection.box = boxes[index];
-        for (int keypoint = 0; keypoint < kKeypointCount; ++keypoint) {
-            const auto& point = keypoints[index][keypoint];
-            detection.keypoints[keypoint] = {
-                std::clamp(point.x, 0.0F, static_cast<float>(source_size.width - 1)),
-                std::clamp(point.y, 0.0F, static_cast<float>(source_size.height - 1))};
-            const float keypoint_score = at(index, 5 + keypoint * kValuesPerKeypoint + 2);
-            detection.keypoint_confidence[keypoint] = std::isfinite(keypoint_score)
-                ? std::clamp(keypoint_score, 0.0F, 1.0F)
-                : 0.0F;
-        }
-        detections.push_back(detection);
-    }
-    return detections;
+    const PreparedInput& input,cv::Size source_size) const {
+    return decode_armor_pose_output(output,config_,source_size,input.scale_,input.pad_x_,input.pad_y_);
 }
 
 void draw_armor_detections(cv::Mat& bgr, const std::vector<ArmorDetection>& detections,

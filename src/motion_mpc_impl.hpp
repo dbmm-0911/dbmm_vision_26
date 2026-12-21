@@ -3,6 +3,7 @@
 #include "motion_mpc.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -90,6 +91,7 @@ MotionMpc<Axes>::MotionMpc(MotionMpcConfig config, MotionLimits<Axes> limits)
 template<int Axes>
 MotionPlan<Axes> MotionMpc<Axes>::solve(const MotionState<Axes>& current,
                                      std::span<const MotionState<Axes>> reference) const {
+    const auto started = std::chrono::steady_clock::now();
     const auto& c = config_;
     const int n = c.horizon;
     if (reference.size() != static_cast<std::size_t>(n) || !detail::finite_state<Axes>(current) ||
@@ -150,8 +152,9 @@ MotionPlan<Axes> MotionMpc<Axes>::solve(const MotionState<Axes>& current,
         }
         dual += av-z;
         plan.iterations = k;
-        if ((av-z).cwiseAbs().maxCoeff() <= c.tolerance &&
-            rho*(constraints_.transpose()*(z-previous)).cwiseAbs().maxCoeff() <= c.tolerance) {
+        plan.primal_residual = (av-z).cwiseAbs().maxCoeff();
+        plan.dual_residual = rho*(constraints_.transpose()*(z-previous)).cwiseAbs().maxCoeff();
+        if (plan.primal_residual <= c.tolerance && plan.dual_residual <= c.tolerance) {
             plan.converged = true;
             break;
         }
@@ -180,6 +183,7 @@ MotionPlan<Axes> MotionMpc<Axes>::solve(const MotionState<Axes>& current,
         if (i == 0) plan.acceleration = (s.velocity-old)/c.dt;
         plan.predicted.push_back(s);
     }
+    plan.solve_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     return plan;
 }
 

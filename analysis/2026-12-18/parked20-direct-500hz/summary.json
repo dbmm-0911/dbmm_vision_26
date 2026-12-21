@@ -1,0 +1,71 @@
+{
+  "simulator_pid": 48010,
+  "elapsed_s": 20.00051123,
+  "target": {
+    "rate_median": 7.418654918670654,
+    "xy_max_m": 0.0
+  },
+  "player": {
+    "rate_median": 7.418636322021484,
+    "xy_max_m": 0.0
+  },
+  "samples": 2239,
+  "start_counts": [
+    6053,
+    4705
+  ],
+  "final_counts": [
+    6053,
+    4705
+  ],
+  "shots": 0,
+  "hits": 0,
+  "hit_rate": null,
+  "requests": 0,
+  "control_cycles": 9857,
+  "aligned": {
+    "count": 0,
+    "mean_ms": null,
+    "median_ms": null,
+    "max_ms": null,
+    "total_ms": 0,
+    "observed_shots": 0
+  },
+  "settled": {
+    "count": 0,
+    "mean_ms": null,
+    "median_ms": null,
+    "max_ms": null,
+    "total_ms": 0,
+    "observed_shots": 0
+  },
+  "reasons": {
+    "stale_observation": 5,
+    "not_aligned": 196,
+    "unqualified_visual_observation": 7030,
+    "invalid_solution": 13,
+    "unobserved_plate": 1858,
+    "reference_transition": 3,
+    "no_control_solution": 752
+  },
+  "status": {
+    "Tracking aim reference / actuator MPC": 9103,
+    "Stopped: solve result expired or invalidated": 21,
+    "Stopped: stale or unavailable observation / pose": 731,
+    "Stopped: Control result expired before dispatch": 2
+  },
+  "subscribed_after": 0,
+  "stop_read": true,
+  "continuous_selection_between_switches": {
+    "count": 0,
+    "mean_ms": null,
+    "median_ms": null,
+    "max_ms": null,
+    "total_ms": 0,
+    "observed_shots": 0
+  },
+  "tracking_status": {
+    "updated": 540,
+    "predicted": 1589
+  }
+}

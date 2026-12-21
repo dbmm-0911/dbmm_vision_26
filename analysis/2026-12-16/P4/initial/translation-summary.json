@@ -1,0 +1,168 @@
+{
+  "scenario": "translation",
+  "run": "/home/dbmm/code/EKF/build/p4-live/translation-v1",
+  "events": {
+    "scenario": "translation",
+    "configured_spin_radps": 3.0,
+    "firing_enabled": false,
+    "events": [
+      {
+        "name": "simulator_start",
+        "timestamp_ns": "1797432539431105785"
+      },
+      {
+        "name": "ekf_start",
+        "timestamp_ns": "1797432541911166224"
+      },
+      {
+        "name": "warmup_end",
+        "timestamp_ns": "1797432548911246979"
+      },
+      {
+        "name": "translate_left_start",
+        "timestamp_ns": "1797432548911260218"
+      },
+      {
+        "name": "translate_left_end",
+        "timestamp_ns": "1797432551412918506"
+      },
+      {
+        "name": "translate_right_start",
+        "timestamp_ns": "1797432552413014865"
+      },
+      {
+        "name": "translate_right_end",
+        "timestamp_ns": "1797432554913784045"
+      },
+      {
+        "name": "translate_left_start",
+        "timestamp_ns": "1797432555913890364"
+      },
+      {
+        "name": "translate_left_end",
+        "timestamp_ns": "1797432558414886381"
+      },
+      {
+        "name": "translate_right_start",
+        "timestamp_ns": "1797432559414980700"
+      },
+      {
+        "name": "translate_right_end",
+        "timestamp_ns": "1797432561915581194"
+      },
+      {
+        "name": "translate_left_start",
+        "timestamp_ns": "1797432562915703447"
+      },
+      {
+        "name": "translate_left_end",
+        "timestamp_ns": "1797432565417182623"
+      },
+      {
+        "name": "translate_right_start",
+        "timestamp_ns": "1797432566418052387"
+      },
+      {
+        "name": "translate_right_end",
+        "timestamp_ns": "1797432568919034342"
+      },
+      {
+        "name": "motion_end",
+        "timestamp_ns": "1797432569919121386"
+      },
+      {
+        "name": "run_end",
+        "timestamp_ns": "1797432571919210998"
+      }
+    ],
+    "simulator_session": "/home/dbmm/code/EKF/build/p4-live/translation-v1/simulator/session-1797432539655711012",
+    "initial_framing": {
+      "sent_ns": "1797432541104307911",
+      "mode": "initial_alignment_only",
+      "scene_sequence": "143",
+      "target_id": "8589933501",
+      "yaw_rad": 0.001092572319401912,
+      "pitch_rad": -0.06716692077587391
+    },
+    "completed": true
+  },
+  "truth_usage": "initial_framing_before_EKF_and_offline_evaluation_only",
+  "firing_enabled": false,
+  "motion_duration_s": 21.007874407000003,
+  "frames": 1196,
+  "updated_frames": 1188,
+  "update_fraction": 0.9933110367892977,
+  "track_reinitializations_during_motion": 0,
+  "max_observation_age_s": 0.138562913,
+  "interruption_duration_s": {
+    "count": 1,
+    "median": 0.128244185,
+    "p95": 0.128244185,
+    "max": 0.128244185
+  },
+  "tracking_status_counts": {
+    "updated": 1188,
+    "predicted": 8
+  },
+  "candidate_sources": {
+    "geometric": 1196
+  },
+  "slot_matches": {
+    "0": 1188
+  },
+  "control_ticks": 420,
+  "sent_commands": 420,
+  "control_status_counts": {
+    "Tracking aim reference / actuator MPC": 420
+  },
+  "center_xy_error_m": {
+    "count": 1196,
+    "median": 0.07370447725359769,
+    "p95": 0.09969909178616497,
+    "max": 0.13433682719325274
+  },
+  "matched_plate_error_m": {
+    "count": 1188,
+    "median": 0.043395213202205477,
+    "p95": 0.07865061203928415,
+    "max": 0.09686379287584243
+  },
+  "reference_tracking_error_deg": {
+    "count": 420,
+    "median": 0.17443800051101757,
+    "p95": 2.7930028448745166,
+    "max": 4.84339408453776
+  },
+  "target_absolute_yaw_rate_radps": {
+    "count": 1196,
+    "median": 0.0,
+    "p95": 4.2674728e-05,
+    "max": 0.018137045
+  },
+  "yaw_rate_absolute_error_radps": {
+    "count": 1196,
+    "median": 0.33745258144573675,
+    "p95": 1.084417927291141,
+    "max": 1.5715181044993443
+  },
+  "target_speed_mps": {
+    "count": 1196,
+    "median": 4.549728090486446e-13,
+    "p95": 0.6063875803240941,
+    "max": 1.516467161423699
+  },
+  "target_translation_span_m": 0.4216168671309732,
+  "frame_age_s": {
+    "count": 420,
+    "median": 0.048567049,
+    "p95": 0.0963382819999999,
+    "max": 0.136380205
+  },
+  "mpc_solve_ms": {
+    "count": 420,
+    "median": 1.010218,
+    "p95": 1.7904310499999974,
+    "max": 14.031797
+  },
+  "continuous_control_pass": true
+}

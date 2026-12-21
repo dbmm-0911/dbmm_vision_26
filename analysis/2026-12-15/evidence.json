@@ -1,0 +1,159 @@
+{
+  "csv": {
+    "source": "/home/dbmm/code/EKF/build/tensorrt-verification-qjlsss7g/frames.csv",
+    "total_frames": 1200,
+    "retained_frames": 1080,
+    "exclusion": "window == 0 (first 120 frames)",
+    "metrics": {
+      "capture_to_read": {
+        "mean_ms": 15.962305159259259,
+        "p50_ms": 15.729258,
+        "p95_ms": 19.49595865,
+        "max_ms": 24.219074
+      },
+      "capture_to_tracking": {
+        "mean_ms": 21.320963655555556,
+        "p50_ms": 21.084767,
+        "p95_ms": 25.21122135,
+        "max_ms": 33.065722
+      },
+      "capture_to_gui": {
+        "mean_ms": 25.561047575925926,
+        "p50_ms": 25.214695,
+        "p95_ms": 30.039022149999997,
+        "max_ms": 37.157693
+      },
+      "inference": {
+        "mean_ms": 2.510806166666667,
+        "p50_ms": 2.377314,
+        "p95_ms": 3.5101424999999997,
+        "max_ms": 4.867788
+      },
+      "tracking": {
+        "mean_ms": 0.0019533111111111113,
+        "p50_ms": 0.0017735,
+        "p95_ms": 0.0035156999999999988,
+        "max_ms": 0.008054
+      },
+      "result_queue": {
+        "mean_ms": 0.46466762777777776,
+        "p50_ms": 0.023929,
+        "p95_ms": 2.0951217,
+        "max_ms": 13.409698
+      }
+    }
+  },
+  "log": {
+    "source": "/home/dbmm/code/EKF/build/talos_gimbal_ekf.log",
+    "total_windows": 49568,
+    "retained_windows": 49567,
+    "exclusion": "max capture_to_tracking >= 1000 ms",
+    "retained_frames": 5948035,
+    "aggregate_fps": 96.38445998671625,
+    "metrics": {
+      "capture_to_read": {
+        "weighted_mean_ms": 15.253277500048336,
+        "median_window_mean_ms": 15.23,
+        "median_window_p95_ms": 17.265,
+        "max_ms": 306.486
+      },
+      "capture_to_tracking": {
+        "weighted_mean_ms": 39.17706022661265,
+        "median_window_mean_ms": 39.12,
+        "median_window_p95_ms": 43.492,
+        "max_ms": 310.167
+      },
+      "capture_to_gui": {
+        "weighted_mean_ms": 49.50225308778445,
+        "median_window_mean_ms": 49.433,
+        "median_window_p95_ms": 54.751,
+        "max_ms": 320.478
+      },
+      "inference": {
+        "weighted_mean_ms": 2.207265984480589,
+        "median_window_mean_ms": 2.205,
+        "median_window_p95_ms": 2.908,
+        "max_ms": 16.054
+      },
+      "tracking": {
+        "weighted_mean_ms": 0.010991579572077165,
+        "median_window_mean_ms": 0.008,
+        "median_window_p95_ms": 0.012,
+        "max_ms": 30.055
+      },
+      "result_queue": {
+        "weighted_mean_ms": 17.599998077516357,
+        "median_window_mean_ms": 17.573,
+        "median_window_p95_ms": 19.452,
+        "max_ms": 50.939
+      }
+    }
+  },
+  "geometry": {
+    "source": "/home/dbmm/code/bevy_robomaster_simulator/assets/vehicle.glb",
+    "note": "Asset-space node/bounding-box measurements, not rendered HSV endpoints or calibrated PnP object points.",
+    "roots": {
+      "1_ARMOR_ROOT": [
+        -0.00015041232109069824,
+        -0.07542233914136887,
+        -0.21971046924591064
+      ],
+      "2_ARMOR_ROOT": [
+        -0.00015041232109069824,
+        -0.07542230933904648,
+        0.20382344722747803
+      ],
+      "3_ARMOR_ROOT": [
+        0.21101781725883484,
+        -0.06142232567071915,
+        -0.00794350914657116
+      ],
+      "_ARMOR_ROOT": [
+        -0.21131864190101624,
+        -0.06142232567071915,
+        -0.00794350728392601
+      ]
+    },
+    "front_back_half_separation_m": 0.21176695823669486,
+    "left_right_half_separation_m": 0.21116822957992554,
+    "side_minus_front_height_m": 0.01400001347064972,
+    "light_center_spacing_m": 0.12580000609407374,
+    "light_local_z_extent_m": [
+      0.05960999242961407,
+      0.05961156263947487
+    ],
+    "light_local_bounds": {
+      "left": [
+        [
+          -0.006733289919793606,
+          -0.06890153884887695,
+          -0.02928636036813259
+        ],
+        [
+          0.007566795684397221,
+          -0.056901536881923676,
+          0.030323632061481476
+        ]
+      ],
+      "right": [
+        [
+          -0.006733289919793606,
+          0.05689846724271774,
+          -0.029287930577993393
+        ],
+        [
+          0.00756696704775095,
+          0.06889846920967102,
+          0.030323632061481476
+        ]
+      ]
+    },
+    "pnp_config_width_m": 0.135,
+    "pnp_config_height_m": 0.055
+  },
+  "limitations": [
+    "Historical runs have different times/configurations and are not a controlled A/B test.",
+    "Timing records do not establish valid detection, association, or gimbal tracking accuracy.",
+    "No live simulator IPC files existed during this analysis."
+  ]
+}

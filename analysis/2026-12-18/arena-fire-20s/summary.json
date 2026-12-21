@@ -1,0 +1,70 @@
+{
+  "elapsed_s": 20.002075844,
+  "shots": 0,
+  "hits": 0,
+  "hit_rate": null,
+  "requests": 0,
+  "applied_requests": 0,
+  "control_cycles": 400,
+  "scene_frames": 2585,
+  "aligned": {
+    "count": 0,
+    "mean_ms": null,
+    "median_ms": null,
+    "max_ms": null,
+    "total_ms": 0,
+    "observed_shots": 0
+  },
+  "settled": {
+    "count": 0,
+    "mean_ms": null,
+    "median_ms": null,
+    "max_ms": null,
+    "total_ms": 0,
+    "observed_shots": 0
+  },
+  "reasons": {
+    "mechanically_unreachable": 316,
+    "no_control_solution": 3,
+    "unqualified_visual_observation": 81
+  },
+  "status": {
+    "Tracking aim reference / actuator MPC": 397,
+    "Stopped: No front-facing reachable plate / ballistic solution": 1,
+    "Stopped: stale or unavailable observation / pose": 2
+  },
+  "median_yaw_rates": {
+    "4294965738": 0.0,
+    "4294966224": 0.0,
+    "8589933502": 7.4199967
+  },
+  "subscribed_after": 0,
+  "target_id": "8589933502",
+  "max_xy_displacement_m": 0.0,
+  "median_local_pitch_deg": -44.97113687280661,
+  "pitch_limit_deg": 44.97718842041124,
+  "reference_pitch_deg": {
+    "min": -29.132464545013654,
+    "median": -27.294236213749524,
+    "max": -25.273348085352158
+  },
+  "feedback_pitch_deg": {
+    "min": -19.949312517689425,
+    "median": -19.942971534125807,
+    "max": -19.913692106337837
+  },
+  "continuous_selection_between_switches": {
+    "count": 90,
+    "mean_ms": 211.68432184444444,
+    "median_ms": 200.0035395,
+    "max_ms": 251.162467,
+    "total_ms": 19051.588966,
+    "observed_shots": 0
+  },
+  "tracking_status": {
+    "updated": 1144,
+    "predicted": 31,
+    "reset_association": 1,
+    "initialized": 1
+  }
+}

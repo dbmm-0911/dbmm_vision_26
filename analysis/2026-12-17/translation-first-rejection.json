@@ -1,0 +1,17 @@
+{
+  "run": "/home/dbmm/code/EKF/build/staged-ekf-translation-01",
+  "first_unmatched_sequence": "5915",
+  "first_gate_exceeded_sequence": "5941",
+  "first_gate_exceeded_timestamp_ns": "1797489243501940696",
+  "seconds_after_motion_start": 28.439397666,
+  "first_unmatched_slot0": {
+    "position_NIS": 6.767028437902801,
+    "position_limit": 11.345,
+    "yaw_error_deg": -38.941550394879236,
+    "yaw_limit_deg": 45,
+    "view_cosine": 0.9441747205049157,
+    "joint_pose_NIS": 36.22566249852626,
+    "joint_pose_limit_6d": 16.812
+  },
+  "interpretation": "position and yaw preliminary gates pass; joint six-dimensional compatibility fails; no cause of pose discrepancy assumed"
+}

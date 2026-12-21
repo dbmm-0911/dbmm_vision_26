@@ -1,0 +1,92 @@
+{
+  "mode": "fixed_camera_real_RGB_EKF_only",
+  "events": {
+    "scenario": "slow",
+    "configured_distance_m": 2.0,
+    "configured_spin_radps": -0.4,
+    "firing_enabled": false,
+    "ekf_only": true,
+    "events": [
+      {
+        "name": "simulator_start",
+        "timestamp_ns": "1797491811165392668"
+      },
+      {
+        "name": "ekf_start",
+        "timestamp_ns": "1797491813845711370"
+      },
+      {
+        "name": "warmup_end",
+        "timestamp_ns": "1797491820845802948"
+      },
+      {
+        "name": "spin_start",
+        "timestamp_ns": "1797491821190819327"
+      },
+      {
+        "name": "motion_end",
+        "timestamp_ns": "1797491881190933947"
+      },
+      {
+        "name": "run_end",
+        "timestamp_ns": "1797491883541031517"
+      }
+    ],
+    "simulator_session": "/home/dbmm/code/EKF/build/flat-rotation-geometry-fixed/neg-0.4-1/simulator/session-1797491811386905079",
+    "initial_framing": {
+      "sent_ns": "1797491813039756154",
+      "mode": "initial_alignment_only",
+      "scene_sequence": "237",
+      "target_id": "8589933502",
+      "yaw_rad": -0.004261158554119243,
+      "pitch_rad": -0.10156688635786013
+    },
+    "completed": true
+  },
+  "truth_rate_clock": "capture UTC, 100 ms centered yaw derivative",
+  "motion_frames": 3573,
+  "exact_truth_missing": 0,
+  "post_start_gimbal_commands": 0,
+  "shots": 0,
+  "aim_or_mpc_computed": false,
+  "status_counts": {
+    "updated": 3556,
+    "predicted": 17
+  },
+  "center_reference": "asset-fitted symmetry center at group0 plate height; XY gauge invariant on flat floor",
+  "center_xy_error_m": {
+    "count": 3573,
+    "mean": 0.011517564759001203,
+    "median": 0.009808113682095675,
+    "p95": 0.02481769770318808,
+    "max": 0.06286359270796038
+  },
+  "center_xy_normalized_error_squared": {
+    "count": 3573,
+    "mean": 1.3583083508057878,
+    "median": 1.0358915231771515,
+    "p95": 3.8794496668861274,
+    "max": 10.589095324658436
+  },
+  "yaw_rate_absolute_error_radps": {
+    "count": 3573,
+    "mean": 0.06266090639404275,
+    "median": 0.05249107724363261,
+    "p95": 0.1586360393562682,
+    "max": 0.6302324710230536
+  },
+  "matched_PnP_error_m": {
+    "count": 3556,
+    "mean": 0.012996129809490685,
+    "median": 0.00943129365039061,
+    "p95": 0.03510028048822986,
+    "max": 0.2706315907119502
+  },
+  "observation_age_s": {
+    "count": 3573,
+    "mean": 0.017016859001119506,
+    "median": 0.015898449000000002,
+    "p95": 0.024371879399999997,
+    "max": 0.07430368600000001
+  }
+}

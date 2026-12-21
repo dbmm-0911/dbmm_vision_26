@@ -1,5 +1,7 @@
 // 模块：应用配置。将 YAML 参数转换成各模块的配置结构，并在启动时统一校验。
 #include "app_config.hpp"
+#include "aim_reference.hpp"
+#include "actuator_mpc.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -155,6 +157,8 @@ AppConfig load_config(const std::filesystem::path& path) {
         if (!gimbal["enabled"].empty()) g.enabled = integer(gimbal,"enabled",0,1) != 0;
         if (!gimbal["horizon"].empty()) g.mpc.horizon = integer(gimbal,"horizon",1,128);
         if (!gimbal["dt"].empty()) g.mpc.dt = scalar(gimbal,"dt",0.001,0.2);
+        if (!gimbal["control_period_seconds"].empty())
+            g.control_period_seconds=scalar(gimbal,"control_period_seconds",.001,g.mpc.dt);
         if (!gimbal["max_rate_radps"].empty()) g.max_rate = vec<2>(gimbal,"max_rate_radps",kPositive);
         if (!gimbal["max_acceleration_radps2"].empty()) g.max_acceleration = vec<2>(gimbal,"max_acceleration_radps2",kPositive);
         if (!gimbal["pitch_limits_deg"].empty()) {
@@ -175,7 +179,42 @@ AppConfig load_config(const std::filesystem::path& path) {
             invalid("gimbal.servo_time_constant: inverse servo compensation has been removed; delete this field");
         if (g.enabled && !integer(camera,"use_synchronized_pose",0,1))
             invalid("gimbal requires camera.use_synchronized_pose=1");
+        if (!gimbal["aim"].empty()) {
+            const auto a=mapping(gimbal,"aim");
+            if(!a["plate_tracking"].empty())g.aim.plate_tracking=integer(a,"plate_tracking",0,1)!=0;
+            if(!a["ballistic"].empty())g.aim.ballistic=integer(a,"ballistic",0,1)!=0;
+            if(!a["projectile_speed_mps"].empty())g.aim.projectile_speed=scalar(a,"projectile_speed_mps",kPositive);
+            if(!a["gravity_mps2"].empty())g.aim.gravity=scalar(a,"gravity_mps2",0);
+            if(!a["max_flight_seconds"].empty())g.aim.max_flight_seconds=scalar(a,"max_flight_seconds",kPositive);
+            if(!a["intercept_tolerance_m"].empty())g.aim.intercept_tolerance_m=scalar(a,"intercept_tolerance_m",kPositive);
+            if(!a["min_view_cosine"].empty())g.aim.min_view_cosine=scalar(a,"min_view_cosine",0,1);
+            if(!a["switch_penalty_m"].empty())g.aim.switch_penalty_m=scalar(a,"switch_penalty_m",0);
+        }
+        if (!gimbal["actuator"].empty()) {
+            const auto a=mapping(gimbal,"actuator");
+            if(!a["require_kinematics"].empty())g.actuator.require_kinematics=integer(a,"require_kinematics",0,1)!=0;
+            if(!a["enabled"].empty())g.actuator.enabled=integer(a,"enabled",0,1)!=0;
+            if(!a["angle_gain_per_second"].empty())g.actuator.angle_gain=vec<2>(a,"angle_gain_per_second",kPositive);
+            if(!a["rate_time_constant_seconds"].empty())g.actuator.rate_time_constant=vec<2>(a,"rate_time_constant_seconds",kPositive);
+            if(!a["input_delay_seconds"].empty())g.actuator.input_delay_seconds=scalar(a,"input_delay_seconds",0);
+        }
+        if(!gimbal["fire_control"].empty()){
+            const auto f=mapping(gimbal,"fire_control");auto& c=g.fire;
+            if(!f["fixed_spin_reference"].empty())
+                c.fixed_spin_reference=integer(f,"fixed_spin_reference",0,1)!=0;
+            if(!f["enabled"].empty())c.enabled=integer(f,"enabled",0,1)!=0;
+            if(!f["settle_seconds"].empty())c.settle_seconds=scalar(f,"settle_seconds",kPositive);
+            if(!f["interval_seconds"].empty())c.interval_seconds=scalar(f,"interval_seconds",kPositive);
+            if(!f["application_delay_seconds"].empty())c.application_delay_seconds=scalar(f,"application_delay_seconds",kPositive);
+            if(!f["max_observation_age_seconds"].empty())c.max_observation_age=scalar(f,"max_observation_age_seconds",kPositive);
+            if(!f["max_frame_age_seconds"].empty())c.max_frame_age=scalar(f,"max_frame_age_seconds",kPositive);
+            if(!f["edge_margin_m"].empty())c.edge_margin=scalar(f,"edge_margin_m",kPositive);
+            c.half_width=.5*scalar(pnp,"width_m",kPositive);c.half_height=.5*scalar(pnp,"height_m",kPositive);
+            FireControl validate_fire(c);
+        }
         const GimbalMpc validate(g);
+        const AimReferenceGenerator validate_aim(g.aim);
+        if(g.actuator.enabled){const ActuatorMpc validate_actuator(g,g.actuator);}
     }
     config.simulator = {
         relative_to(path, str(simulator, "metadata_path")).string(),
@@ -226,6 +265,11 @@ AppConfig load_config(const std::filesystem::path& path) {
     refinement.area_ratio = vec<2, float>(light, "area_ratio", kPositive);
     refinement.spacing_ratio = vec<2, float>(light, "spacing_ratio", kPositive);
     refinement.length_ratio = vec<2, float>(light, "length_ratio", kPositive);
+    if(!light["geometric_fallback"].empty())refinement.geometric_fallback=integer(light,"geometric_fallback",0,1)!=0;
+    if(!light["allow_network_fallback"].empty())refinement.allow_network_fallback=integer(light,"allow_network_fallback",0,1)!=0;
+    if(!light["target_color"].empty()){
+        auto c=str(light,"target_color");if(c=="blue")refinement.target_color=2;else if(c=="red")refinement.target_color=1;else if(c!="any")invalid("target_color");
+    }
     refinement.displacement_limit = vec<2, float>(light, "displacement_limit", 0);
     refinement.pca_band_sigma_squared = scalar(light, "pca_band_sigma_squared", kPositive);
 
@@ -235,6 +279,8 @@ AppConfig load_config(const std::filesystem::path& path) {
         scalar(pnp, "height_m", kPositive), scalar(pnp, "min_keypoint_confidence", 0, 1),
         scalar(pnp, "max_reprojection_error_px", kPositive),
         scalar(pnp, "min_armor_area_px", kPositive)};
+    if(!pnp["yaw_only_enabled"].empty())config.pnp.yaw_only_enabled=integer(pnp,"yaw_only_enabled",0,1)!=0;
+    if(!pnp["yaw_support_from_tracker"].empty())config.pnp.yaw_support_from_tracker=integer(pnp,"yaw_support_from_tracker",0,1)!=0;
     if (config.pnp.camera_matrix(0, 0) <= 0 || config.pnp.camera_matrix(1, 1) <= 0 ||
         config.pnp.camera_matrix(2, 2) != 1) {
         invalid("camera_matrix");
@@ -271,6 +317,8 @@ AppConfig load_config(const std::filesystem::path& path) {
     config.tracker.velocity_stddev = vec<3>(tracker, "velocity_stddev", kPositive);
     config.tracker.acceleration_stddev = vec<3>(tracker, "acceleration_stddev", kPositive);
     config.tracker.yaw_rate_stddev = vec<2>(tracker, "yaw_rate_stddev", kPositive);
+    if (!tracker["divergence_yaw_rate_radps"].empty())
+        config.tracker.divergence_yaw_rate = scalar(tracker, "divergence_yaw_rate_radps", kPositive);
     config.tracker.translation_jerk_density = vec<3>(tracker, "translation_jerk_density", 0);
     config.tracker.yaw_jerk_density = scalar(tracker, "yaw_jerk_density", 0);
     config.tracker.measurement_stddev = vec<4>(tracker, "measurement_stddev", kPositive);
@@ -330,8 +378,8 @@ AppConfig load_config(const std::filesystem::path& path) {
     style.point_radius = integer(display, "point_radius", 1);
     style.label_gap = integer(display, "label_gap", 0);
     style.projection_near_depth_m = scalar(display, "projection_near_depth_m", kPositive);
-    if (!display["show_xy_mpc"].empty()) {
-        config.show_xy_mpc = integer(display, "show_xy_mpc", 0, 1) != 0;
+    if (!display["show_gimbal_mpc"].empty()) {
+        config.show_gimbal_mpc = integer(display, "show_gimbal_mpc", 0, 1) != 0;
     }
     if (!display["show_xyz_mpc"].empty()) {
         config.show_xyz_mpc = integer(display, "show_xyz_mpc", 0, 1) != 0;
@@ -372,6 +420,23 @@ AppConfig load_config(const std::filesystem::path& path) {
     config.track_timeout_seconds = scalar(runtime, "track_timeout_seconds", kPositive);
     config.key_poll_ms = kKeyPollMs;
     config.exit_key_code = kExitKeyCode;
+    const auto stage = runtime["stage"].empty() ? std::string("ekf_only") : runtime["stage"].string();
+    if(stage!="ekf_only" && stage!="reference_preview" && stage!="mpc_follow" && stage!="sim_fire") invalid("runtime.stage");
+    config.reference_preview = stage == "reference_preview";
+    if (config.reference_preview) {
+        if (!config.gimbal.aim.ballistic || !config.gimbal.aim.plate_tracking)
+            invalid("reference_preview requires gimbal.aim.ballistic and plate_tracking");
+        config.show_xyz_mpc = false;
+    }
+    // A legacy fire_control flag alone never arms the simulator.
+    auto& g = config.gimbal;
+    const bool sim_fire = stage == "sim_fire";
+    if (sim_fire && !(g.enabled && g.fire.enabled && g.aim.ballistic && g.aim.plate_tracking &&
+                      g.actuator.enabled && g.actuator.require_kinematics && config.camera.use_synchronized_pose))
+        invalid("sim_fire requires synchronized pose, gimbal, plate ballistics, fire_control and actuator telemetry");
+    g.enabled = (stage == "mpc_follow" || sim_fire) && g.enabled;
+    g.fire.enabled = sim_fire && g.fire.enabled;
+    if (g.enabled) config.show_xyz_mpc = false;
     return config;
 }
 

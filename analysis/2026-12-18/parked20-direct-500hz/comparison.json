@@ -1,0 +1,50 @@
+{
+  "20ms": {
+    "hz": 19.998522704128213,
+    "command_hz": 19.948526397367893,
+    "commands": 399,
+    "shots": 75,
+    "hit_rate": 1.0,
+    "fire_hz": 3.74972300702404,
+    "windows": {
+      "count": 70,
+      "mean_ms": 54.348130028571425,
+      "median_ms": 50.002891500000004,
+      "max_ms": 100.320281,
+      "total_ms": 3804.369102,
+      "observed_shots": 76
+    },
+    "tracking": {
+      "updated": 2101,
+      "predicted": 34
+    },
+    "median_solve_ms": 0.902199,
+    "median_ref_ms": 3.646443,
+    "hold_ticks": 0,
+    "median_yaw_delta_deg": 2.782420559932136
+  },
+  "500hz": {
+    "hz": 492.8374023367401,
+    "command_hz": 455.13836598065797,
+    "commands": 9103,
+    "shots": 0,
+    "hit_rate": null,
+    "fire_hz": 0.0,
+    "windows": {
+      "count": 0,
+      "mean_ms": null,
+      "median_ms": null,
+      "max_ms": null,
+      "total_ms": 0,
+      "observed_shots": 0
+    },
+    "tracking": {
+      "updated": 540,
+      "predicted": 1589
+    },
+    "median_solve_ms": 0.213222,
+    "median_ref_ms": 0.304191,
+    "hold_ticks": 0,
+    "median_yaw_delta_deg": 27.25241357196626
+  }
+}

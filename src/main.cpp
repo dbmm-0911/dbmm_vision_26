@@ -21,14 +21,16 @@
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/highgui.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include "app_config.hpp"
 #include "light_bar_refinement.hpp"
 #include "model_view.hpp"
-#include "xy_simulation.hpp"
 #include "xyz_simulation.hpp"
 #include "gimbal_view.hpp"
+#include "frame_recording.hpp"
+#include "control_scheduler.hpp"
 
 namespace {
 
@@ -42,21 +44,6 @@ std::uint64_t unix_now_ns() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
 }
-
-class GimbalStopGuard {
-public:
-    GimbalStopGuard(ekf::SimulatorFrameReader& reader, bool enabled) : reader_(reader), enabled_(enabled) {
-        if (enabled_) reader_.command_gimbal(unix_now_ns(),{},-1);
-    }
-    ~GimbalStopGuard() {
-        if (enabled_) {
-            try { reader_.command_gimbal(unix_now_ns(),{},-1); } catch (...) {}
-        }
-    }
-private:
-    ekf::SimulatorFrameReader& reader_;
-    bool enabled_;
-};
 
 enum TimingStage : std::size_t {
     FrameAcquire, ColorConvert, Letterbox, BlobCreate, SetInput, PreprocessTotal,
@@ -379,13 +366,19 @@ int main(int argc, char** argv) {
     }
     try {
         const auto config = ekf::load_config(argc == 2 ? argv[1] : EKF_DEFAULT_CONFIG_PATH);
+        std::optional<ekf::FrameRecorder> recorder;
+        if (const auto* path=std::getenv("EKF_RECORD_DIR");path && *path) {
+            recorder.emplace(path,argc==2 ? argv[1] : EKF_DEFAULT_CONFIG_PATH);
+            std::cout << "P0 EKF recording: " << recorder->directory() << '\n';
+        }
         ekf::SimulatorFrameReader reader(config.simulator);
-        GimbalStopGuard stop_guard(reader,config.gimbal.enabled);
+        if (config.gimbal.enabled) reader.command_gimbal(unix_now_ns(),{},-1);
         std::signal(SIGINT,stop_signal);
         std::signal(SIGTERM,stop_signal);
         ekf::ArmorPoseDetector detector(config.detector);
         std::cout << "Detector backend: " << detector.backend_name()
                   << " (OpenCV thread limit: " << cv::getNumThreads() << ")\n";
+
         std::optional<FramePipeline> pipeline;
         double warmup_ms;
         if (config.frame_pipeline) {
@@ -406,20 +399,19 @@ int main(int argc, char** argv) {
         ekf::ObservationFrame observation_frame(config.camera);
         ekf::RobotTracker tracker(config.tracker);
         const ekf::PlateAssociation association(config.association);
-        std::optional<ekf::GimbalFollower> gimbal;
-        if (config.gimbal.enabled) gimbal.emplace(config.gimbal);
-        ekf::GimbalFeedback gimbal_feedback(config.gimbal);
+        std::optional<ekf::ControlScheduler> gimbal;
+        if (config.gimbal.enabled) gimbal.emplace(config.gimbal,
+            [&reader, armed=config.gimbal.fire.enabled](std::uint64_t ns,cv::Vec2d angle,double distance,bool fire) {
+                reader.command_gimbal(ns,angle,distance,armed && fire);
+            });
         std::optional<ekf::GimbalPlan> gimbal_plan;
         ekf::GimbalState gimbal_state{};
-        bool gimbal_active = false;
+        std::string gimbal_fire_status="OFF";
         std::string gimbal_status = "Waiting for target / synchronized pose";
         const auto stop_gimbal = [&](const std::string& reason) {
-            if (gimbal_active) reader.command_gimbal(unix_now_ns(),{},-1);
-            gimbal_active = false;
+            if (gimbal) gimbal->clear(reason);
             gimbal_plan.reset();
-            gimbal_feedback.reset();
-            if (gimbal) gimbal->reset();
-            gimbal_status = reason;
+            gimbal_status = reason;gimbal_fire_status=config.gimbal.fire.enabled?"no_control_solution":"OFF";
         };
 
         PreparedFrame prepared;
@@ -428,31 +420,49 @@ int main(int argc, char** argv) {
         Clock::time_point previous_forward_finished{};
         std::optional<std::uint64_t> previous_sequence;
         std::uint64_t previous_timestamp_ns = 0;
+        std::array<std::uint64_t,4> qualified_ns{}, qualified_since{};
         std::uint64_t last_update_ns = 0;
+        std::uint64_t last_update_utc = 0;
+        ekf::ClockBridge input_clock;
 
-        std::optional<ekf::XYSimulation> simulation;
         std::optional<ekf::XYZSimulation> xyz_simulation;
         if (!gimbal && config.show_xyz_mpc) xyz_simulation.emplace();
-        else if (!gimbal && config.show_xy_mpc) simulation.emplace();
-        const double panel_aspect = (gimbal || xyz_simulation) ? 600.0/900 : 480.0/900;
+        ekf::GimbalFeedback preview_feedback(config.gimbal);
+        ekf::AimReferenceGenerator preview_generator(config.gimbal.aim);
+        ekf::AimPreview preview;
+        std::optional<ekf::GimbalMpc> preview_mpc;
+        if (config.reference_preview && config.show_gimbal_mpc) {
+            auto options = config.gimbal;
+            options.mpc.horizon = ekf::AimPreview::intervals;
+            options.mpc.dt = ekf::AimPreview::step_ns * 1e-9;
+            preview_mpc.emplace(options);
+        }
+        std::string preview_status = "Waiting for frames";
+        std::ofstream preview_csv;
+        unsigned preview_frames = 0;
+        if (config.reference_preview && recorder) {
+            preview_csv.open(recorder->directory() / "preview.csv");
+            if (!preview_csv) throw std::runtime_error("Cannot open preview.csv");
+            preview_csv << "frame_ns,display_ns,solve_ms,index,launch_ns,slot,yaw_rad,pitch_rad,flight_s,residual_m,stationary_spin,center_displacement_m,mpc_yaw_rad,mpc_pitch_rad,mpc_yaw_rate,mpc_pitch_rate,mpc_ms,mpc_converged\n"
+                        << std::setprecision(12);
+        }
+        const auto clear_preview = [&](const char* reason) {
+            preview = {};
+            preview_generator.reset();
+            preview_feedback.reset();
+            preview_status = reason;
+        };
+        const double panel_aspect = 600.0/900;
         auto model_size = config.style.model_window_size;
-        if (gimbal || simulation || xyz_simulation) model_size.width += cvRound(model_size.height * panel_aspect);
+        if (config.reference_preview || gimbal || xyz_simulation) model_size.width += cvRound(model_size.height * panel_aspect);
         const auto model_view = [&](const cv::Mat& camera_view) {
-            if (!gimbal && !simulation && !xyz_simulation) return camera_view;
+            if (!config.reference_preview && !gimbal && !xyz_simulation) return camera_view;
             cv::Mat panel, combined;
-            // 仅在刷新时采样 EKF 预测折线，不改变跟踪器或虚拟平台状态。
-            std::vector<cv::Vec2d> forecast;
-            if (simulation && tracker.initialized() && !simulation->history().empty()) {
-                constexpr int samples = 20;
-                forecast.reserve(samples);
-                for (int i = 1; i <= samples; ++i) {
-                    const auto p = tracker.center(static_cast<double>(i) / samples);
-                    forecast.emplace_back(p[0], p[1]);
-                }
-            }
-            const auto source = gimbal
-                ? ekf::gimbal_panel(gimbal_plan ? &*gimbal_plan : nullptr,gimbal_state,config.gimbal.mpc.dt,gimbal_status)
-                : xyz_simulation ? xyz_simulation->panel() : simulation->panel(forecast);
+            const auto source = config.reference_preview
+                ? ekf::preview_panel(preview,preview_status,preview_mpc.has_value())
+                : gimbal
+                ? ekf::gimbal_panel(gimbal_plan ? &*gimbal_plan : nullptr,gimbal_state,config.gimbal.mpc.dt,gimbal_status,gimbal_fire_status)
+                : xyz_simulation->panel();
             cv::resize(source, panel, {std::max(1, cvRound(camera_view.rows * panel_aspect)),
                                       camera_view.rows});
             cv::hconcat(camera_view, panel, combined);
@@ -473,6 +483,7 @@ int main(int argc, char** argv) {
         const cv::Mat not_tracking = ekf::render_status_label(
             config.not_tracking_text, config.status_font, status_height);
         const auto show_idle = [&] {
+            clear_preview("Waiting for frames");
             const std::string status = "FPS: 0.0  Waiting for frames";
             if (!config.single_window) {
                 show(config.detection_window, idle_camera.clone(), config.style, status);
@@ -506,8 +517,8 @@ int main(int argc, char** argv) {
                 const auto now = Clock::now();
                 if (gimbal && Seconds(now-last_frame_processed).count() >= config.gimbal.timeout_seconds)
                     stop_gimbal("Stopped: frame timeout");
-                if (!idle && now - last_frame_processed >= config.fps_interval) {
-                    if (simulation) simulation->reset();
+                if (!idle && (now - last_frame_processed >= config.fps_interval ||
+                    (config.reference_preview && Seconds(now-last_frame_processed).count() >= config.gimbal.timeout_seconds))) {
                     if (xyz_simulation) xyz_simulation->reset();
                     show_idle();
                     idle = true;
@@ -522,9 +533,30 @@ int main(int argc, char** argv) {
                 key = cv::waitKey(config.key_poll_ms);
                 continue;
             }
+            // Use a local monotonic timeline for follow mode. A wall-clock step can
+            // invalidate a queued image but must not invalidate the previous good posterior.
+            auto frame_time = frame.timestamp_ns;
+            const auto steady = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now().time_since_epoch()).count();
+            if (gimbal) {
+                const auto capture = ekf::capture_steady_ns(frame.timestamp_ns, unix_now_ns(),
+                                                            steady, config.gimbal.timeout_seconds);
+                if (!capture) {
+                    // The scheduler independently expires the last good input at 200 ms.
+                    key=cv::waitKey(config.key_poll_ms);
+                    continue;
+                }
+                frame_time = *capture;
+            } else if (!input_clock.observe(steady,unix_now_ns())) {
+                clear_preview("Clock reset");
+                tracker=ekf::RobotTracker(config.tracker);
+                observation_frame=ekf::ObservationFrame(config.camera);
+                previous_sequence.reset();previous_timestamp_ns=0;last_update_ns=0;
+                if (xyz_simulation) xyz_simulation->reset();
+            }
             // 用仿真时间戳计算滤波步长。序号或时间戳未递增的帧不参与处理。
             if (previous_sequence && (*previous_sequence >= frame.sequence ||
-                                      previous_timestamp_ns >= frame.timestamp_ns)) {
+                                      previous_timestamp_ns >= frame_time)) {
                 std::cerr << "Skipping non-increasing simulator frame " << frame.sequence << '\n';
                 key = cv::waitKey(config.key_poll_ms);
                 continue;
@@ -532,9 +564,9 @@ int main(int argc, char** argv) {
 
             const bool first_frame = !previous_sequence;
             const double dt = first_frame ? 0.0
-                : Seconds(std::chrono::nanoseconds(frame.timestamp_ns - previous_timestamp_ns)).count();
+                : Seconds(std::chrono::nanoseconds(frame_time - previous_timestamp_ns)).count();
             previous_sequence = frame.sequence;
-            previous_timestamp_ns = frame.timestamp_ns;
+            previous_timestamp_ns = frame_time;
 
             std::array<double, TimingStageCount> timing_sample{};
             if (pipeline) {
@@ -557,6 +589,8 @@ int main(int argc, char** argv) {
             auto& bgr = frame.bgr;
             auto& detector_timing = prepared.detector_timings;
             auto& detections = prepared.detections;
+            ekf::ProcessingRecord recording;
+            if (recorder) recording.raw_detections = detections;
             timing_sample[Letterbox] = detector_timing.letterbox_ms;
             timing_sample[BlobCreate] = detector_timing.blob_ms;
             timing_sample[SetInput] = detector_timing.set_input_ms;
@@ -568,51 +602,89 @@ int main(int argc, char** argv) {
             timing_sample[Decode] = detector_timing.decode_ms;
             auto stage_started = Clock::now();
             ekf::refine_armor_keypoints(bgr, detections, config.detector.light_bar);
+            if (recorder) recording.refined_detections = detections;
             timing_sample[KeypointRefinement] = milliseconds(stage_started);
 
             stage_started = Clock::now();
             // 三维观测阶段：PnP 求光学坐标系下的位姿，再变换到统一的跟踪坐标系。
             const auto camera = observation_frame.camera_transform(frame);
             std::vector<ekf::PlateMeasurement> observed;
+            std::vector<bool> precision_observations;
             std::vector<ekf::PlateOutline> observed_outlines;
             if (camera) {
                 observed.reserve(detections.size());
                 observed_outlines.reserve(detections.size());
                 for (const auto& detection : detections) {
-                    const auto observation = pnp_solver.solve(detection);
+                    std::optional<ekf::ArmorPose> prior;
+                    if(tracker.initialized()&&dt<config.gimbal.timeout_seconds){
+                        double best=1e100;cv::Point2d center;for(auto point:detection.keypoints)center+=cv::Point2d(point)*.25;
+                        for(const auto& plate:tracker.plates(dt)){
+                            const auto optical=camera->rotation.t()*(plate.center-camera->origin);if(optical[2]<=.1)continue;
+                            const cv::Point2d projected(config.pnp.camera_matrix(0,0)*optical[0]/optical[2]+config.pnp.camera_matrix(0,2),config.pnp.camera_matrix(1,1)*optical[1]/optical[2]+config.pnp.camera_matrix(1,2));
+                            const double distance=cv::norm(projected-center);
+                            if(distance<best&&distance<std::max(12.,.5*std::hypot(detection.box.width,detection.box.height))){
+                                best=distance;ekf::ArmorPose pose;pose.tvec=optical;cv::Rodrigues(camera->rotation.t()*plate.rotation,pose.rvec);prior=pose;
+                            }
+                        }
+                    }
+                    ekf::YawConstraint constraint;cv::Matx33d tilt=cv::Matx33d::eye();
+                    if(auto snapshot=tracker.snapshot();config.pnp.yaw_support_from_tracker&&snapshot){const double p=snapshot->state[15],r=snapshot->state[16];tilt=cv::Matx33d(std::cos(p),0,std::sin(p),0,1,0,-std::sin(p),0,std::cos(p))*cv::Matx33d(1,0,0,0,std::cos(r),-std::sin(r),0,std::sin(r),std::cos(r));}
+                    constraint.optical_from_level=camera->rotation.t()*tilt;
+                    std::optional<ekf::YawConstraint> yaw_context=constraint;if(config.pnp.yaw_support_from_tracker&&!tracker.initialized())yaw_context.reset();
+                    const auto observation = pnp_solver.solve(detection,prior,yaw_context);
+                    if (recorder) recording.pnp.push_back(observation);
                     if (!observation) {
                         continue;
                     }
                     cv::Matx33d model_to_optical;
                     cv::Rodrigues(observation->pose.rvec, model_to_optical);
                     const cv::Matx33d rotation = camera->rotation * model_to_optical;
+                    precision_observations.push_back(detection.light_refined&&!detection.network_corner_fallback&&observation->pose.reprojection_error_px<=2.&&detection.confidence>=.5F&&
+                        detection.light_color==config.detector.light_bar.target_color&&detection.light_color!=0&&
+                        detection.network_keypoint_confidence.has_value() &&
+                        std::all_of(detection.network_keypoint_confidence->begin(),detection.network_keypoint_confidence->end(),[](float c){return std::isfinite(c)&&c>=.9F;}));
                     observed.push_back(observation_frame.measurement(*observation, *camera, rotation));
+                    precision_observations.back()=precision_observations.back()&&observed.back().rotation.has_value();
                     observed_outlines.push_back(ekf::outline(
                         observed.back().center, rotation * cv::Vec3d(1, 0, 0),
                         rotation * cv::Vec3d(0, 1, 0), config.pnp));
                 }
             }
+            if (recorder && !camera) recording.pnp.resize(detections.size());
             timing_sample[PoseEstimation] = milliseconds(stage_started);
 
             stage_started = Clock::now();
             // 跟踪阶段：先预测或初始化，再关联并联合更新。长期没有有效观测时重置状态。
             if (tracker.initialized() &&
-                Seconds(std::chrono::nanoseconds(frame.timestamp_ns - last_update_ns)).count() >
+                Seconds(std::chrono::nanoseconds(frame_time - last_update_ns)).count() >
                     config.track_timeout_seconds) {
                 tracker = ekf::RobotTracker(config.tracker);
-                if (simulation) simulation->reset();
                 if (xyz_simulation) xyz_simulation->reset();
+                clear_preview("Waiting for target");
                 if (gimbal) stop_gimbal("Stopped: target lost");
             }
+            if(!tracker.initialized()){qualified_ns.fill(0);qualified_since.fill(0);}
             std::size_t associated = 0;
+            unsigned qualified_slots=0;
+            auto record_quality = [&](const ekf::PlateMatch& match) {
+                if(match.slot>=qualified_ns.size())return;
+                const bool valid=precision_observations[match.observation];
+                const auto last=qualified_ns[match.slot];
+                if(!valid || !last || frame.timestamp_ns<=last ||
+                   (frame.timestamp_ns-last)*1e-9>config.gimbal.fire.max_observation_age)
+                    qualified_since[match.slot]=valid ? frame.timestamp_ns : 0;
+                qualified_ns[match.slot]=valid ? frame.timestamp_ns : 0;
+                if(valid)qualified_slots |= 1u << match.slot;
+            };
             std::optional<ekf::PlateMatch> seed;
             if (tracker.initialized()) {
                 tracker.predict(dt);
             } else {
                 seed = tracker.initialize(observed);
                 if (seed) {
-                    associated = 1;
-                    last_update_ns = frame.timestamp_ns;
+                    if (recorder) recording.matches.push_back(*seed);
+                    associated = 1;record_quality(*seed);
+                    last_update_ns = frame_time;
                 }
             }
             // 初始化已经使用了种子观测。关联时保留它占用的槽位，只融合其余相容观测。
@@ -623,42 +695,56 @@ int main(int argc, char** argv) {
                 if (!matches.empty() &&
                     tracker.update(tracker.joint_observation(observed, prediction, matches))) {
                     associated += matches.size();
-                    last_update_ns = frame.timestamp_ns;
+                    for(const auto& m:matches)record_quality(m);
+                    if (recorder) recording.matches.insert(recording.matches.end(),matches.begin(),matches.end());
+                    last_update_ns = frame_time;
                 }
             }
+            // Reacquire on the next frame so PnP cannot reuse the divergent pose prior.
+            const char* divergence = tracker.reset_if_divergent(observed, associated != 0, dt);
+            if (divergence) {
+                std::cerr << "EKF reset at frame " << frame.sequence << " (" << divergence << ")\n";
+                associated = 0;
+                last_update_ns = 0;
+                recording.matches.clear();
+                qualified_slots = 0;
+                if (xyz_simulation) xyz_simulation->reset();
+                clear_preview("Reacquiring target");
+                next_refresh = Clock::time_point{};
+            }
+            if (associated) {
+                last_update_utc = frame.timestamp_ns;
+            }
             if (gimbal) {
-                const double target_age = (frame.timestamp_ns-last_update_ns)*1e-9;
-                const auto command_ns = unix_now_ns();
-                const double age = command_ns >= frame.timestamp_ns
-                    ? (command_ns-frame.timestamp_ns)*1e-9
-                    : Seconds(Clock::now()-frame.processing_started).count();
-                if (!camera || !tracker.initialized() || target_age > config.gimbal.timeout_seconds ||
-                    age > config.gimbal.timeout_seconds) {
-                    stop_gimbal("Stopped: target / pose unavailable or stale");
+                if (camera && tracker.initialized()) {
+                    if (associated) preview_generator.observe_center(tracker, frame_time);
+                    const bool fixed = preview_generator.stationary_spin(tracker, frame_time);
+                    gimbal->publish({fixed ? tracker.stationary_center_forecast() : tracker,
+                                     frame.timestamp_ns,last_update_utc,frame.sequence,*camera,
+                                     qualified_slots!=0,frame_time,last_update_ns,
+                                     fixed && std::abs(tracker.snapshot()->state[10])>=3.,qualified_slots,qualified_ns,qualified_since});
                 } else {
-                    try {
-                        if (!gimbal_feedback.record(frame.timestamp_ns,camera->rotation,camera->origin,camera->pivot_origin))
-                            throw std::invalid_argument("invalid gimbal feedback");
-                        gimbal_state = gimbal_feedback.state();
-                        std::vector<ekf::XYZState> reference(config.gimbal.mpc.horizon);
-                        for (int i = 0; i < config.gimbal.mpc.horizon; ++i) {
-                            const double seconds = age+config.gimbal.command_delay_seconds+(i+1)*config.gimbal.mpc.dt;
-                            reference[i] = {tracker.center(seconds),tracker.velocity(seconds)};
-                        }
-                        auto observer = gimbal_feedback.observer(age);
-                        observer.position += observer.velocity*config.gimbal.command_delay_seconds;
-                        const auto control_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            Clock::now().time_since_epoch()).count());
-                        if (auto plan = gimbal->update(control_ns,gimbal_state,reference,observer)) {
-                            gimbal_plan = std::move(*plan);
-                            const double distance = cv::norm(tracker.center(age)-gimbal_feedback.observer(age).position);
-                            reader.command_gimbal(command_ns,gimbal_plan->command_angle,distance);
-                            gimbal_active = true;
-                            gimbal_status = "Tracking EKF chassis center / Talos";
-                        }
-                    } catch (const std::invalid_argument& error) {
-                        stop_gimbal(std::string("Stopped: ")+error.what());
-                    }
+                    preview_generator.reset();
+                    stop_gimbal("Stopped: target / pose unavailable");
+                }
+                const auto control=gimbal->report();
+                gimbal_plan=control.plan;
+                recording.aim=control.aim;
+                recording.fire=control.fire;recording.mechanical_reachable=control.mechanical_reachable;
+                recording.reference_ms=control.reference_ms;
+                recording.muzzle_assumed_camera=control.muzzle_assumed_camera;
+                gimbal_state=control.feedback;
+                gimbal_status=control.status;
+                gimbal_fire_status=config.gimbal.fire.enabled?(control.fire.fire?"SHOT":control.fire.reason):"OFF";
+                if(camera&&camera->actuator)gimbal_fire_status+=" | hits "+std::to_string(camera->actuator->hits)+"/"+std::to_string(camera->actuator->shots);
+                recording.control_source_frame_ns=control.frame_ns;
+                recording.control_observation_ns=control.observation_ns;
+                // Commands are issued by the control thread, independently of this image frame.
+                // Only claim a per-frame command when its feedback source is this exact frame.
+                if(control.frame_ns==frame.timestamp_ns && control.command_ns) {
+                    recording.command_timestamp_ns=control.command_ns;
+                    recording.command_sent_timestamp_ns=control.sent_ns;
+                    if(control.plan) recording.command_angle=control.plan->command_angle;
                 }
             }
             timing_sample[Tracking] = milliseconds(stage_started);
@@ -678,6 +764,19 @@ int main(int argc, char** argv) {
             timing_sample[CaptureToTracking] = capture_to_tracking;
             timing_sample[CaptureToRead] = capture_to_tracking - timing_sample[PreRenderTotal];
 
+            if (recorder) {
+                recording.camera=camera;
+                recording.measurements=observed;
+                recording.tracker=tracker.snapshot();
+                recording.plan=gimbal_plan;
+                recording.feedback=gimbal_state;
+                recording.processing_finished_timestamp_ns=unix_now_ns();
+                recording.tracking_status=divergence ? std::string("reset_")+divergence :
+                    !tracker.initialized() ? "uninitialized" :
+                    (seed ? "initialized" : (associated ? "updated" : "predicted"));
+                recorder->write(frame,recording);
+            }
+
             last_frame_processed = pre_render_finished;
             next_status = last_frame_processed + config.status_interval;
             idle = false;
@@ -687,10 +786,6 @@ int main(int argc, char** argv) {
                 frames_counted = 0;
                 fps_start = last_frame_processed;
             }
-            if (simulation && tracker.initialized()) {
-                const auto center = tracker.center();
-                simulation->record(frame.timestamp_ns, {center[0], center[1]});
-            }
             if (xyz_simulation && tracker.initialized()) {
                 std::array<ekf::XYZState, ekf::XYZSimulation::steps> reference;
                 for (int i = 0; i < ekf::XYZSimulation::steps; ++i) {
@@ -698,6 +793,19 @@ int main(int argc, char** argv) {
                     reference[i] = {tracker.center(seconds), tracker.velocity(seconds)};
                 }
                 xyz_simulation->record(frame.timestamp_ns, {tracker.center(), tracker.velocity()}, reference);
+            }
+            if (config.reference_preview) {
+                if (!camera || !preview_feedback.record(frame.timestamp_ns, camera->rotation,
+                                                         camera->origin, camera->pivot_origin)) {
+                    clear_preview("Pose unavailable");
+                } else if (!tracker.initialized() ||
+                           (frame.timestamp_ns-last_update_ns)*1e-9 > config.gimbal.timeout_seconds) {
+                    preview = {};
+                    preview_generator.reset();
+                    preview_status = "Waiting for fresh target";
+                } else if (associated) {
+                    preview_generator.observe_center(tracker, frame.timestamp_ns);
+                }
             }
             // 显示刷新独立限频。两次刷新之间的帧仍参与检测和跟踪。
             const bool refresh = pre_render_finished >= next_refresh;
@@ -708,7 +816,7 @@ int main(int argc, char** argv) {
                 std::vector<ekf::PlateOutline> predicted_outlines;
                 if (camera && has_prediction) {
                     // 旋转矩阵前两列是板面向右和向下的方向，可结合实体尺寸还原四角。
-                    for (const auto& plate : tracker.plates(latency)) {
+                    for (const auto& plate : tracker.plates()) {
                         predicted_outlines.push_back(ekf::outline(
                             plate.center, plate.rotation * cv::Vec3d(1, 0, 0),
                             plate.rotation * cv::Vec3d(0, 1, 0), config.pnp));
@@ -725,7 +833,7 @@ int main(int argc, char** argv) {
                     ekf::draw_model_views(canvases, observed_outlines, predicted_outlines, *camera,
                                           config.pnp, config.style);
                     if (has_prediction) {
-                        ekf::draw_chassis_center(canvases, tracker.center(latency), *camera,
+                        ekf::draw_chassis_center(canvases, tracker.center(), *camera,
                                                  config.pnp, config.style);
                     }
                 }
@@ -733,7 +841,7 @@ int main(int argc, char** argv) {
                 const std::string common_status = cv::format("FPS: %.1f  Frame: %llu", fps,
                     static_cast<unsigned long long>(frame.sequence));
                 const auto detail = has_prediction && camera
-                    ? cv::format("  Prediction: %.1f ms  Matches: %zu", latency * 1000, associated)
+                    ? cv::format("  Frame prediction  Matches: %zu", associated)
                     : cv::format("  Processing: %.1f ms", latency * 1000);
                 const cv::Mat suffix = has_prediction ? cv::Mat{} : not_tracking;
                 const auto model_status = common_status + detail + (camera ? "" : "  Pose unavailable");
@@ -744,6 +852,29 @@ int main(int argc, char** argv) {
                     ekf::draw_status(blank, model_status, config.style, suffix);
                 }
 
+                if (config.reference_preview && preview_feedback.ready() && has_prediction &&
+                    (frame.timestamp_ns-last_update_ns)*1e-9 <= config.gimbal.timeout_seconds) {
+                    auto muzzle = preview_feedback.observer();
+                    muzzle.position = camera->muzzle_origin.value_or(camera->origin);
+                    const auto started = Clock::now();
+                    preview = preview_generator.preview(tracker, frame.timestamp_ns, muzzle,
+                                                        preview_feedback.state().angle[0]);
+                    preview.solve_ms = milliseconds(started);
+                    preview.camera_origin = !camera->muzzle_origin;
+                    if (preview_mpc) {
+                        try {
+                            preview.fit_mpc(*preview_mpc, preview_feedback.state());
+                        } catch (const std::invalid_argument&) {
+                            preview.fit.reset();
+                        } catch (const std::runtime_error&) {
+                            preview.fit.reset();
+                        }
+                    }
+                    preview_status = !preview.points.front() ? "No solution at frame time"
+                                   : cv::format("%s   /   %.2f s forecast",
+                                       !associated ? "Prediction only" : preview.stationary_spin ?
+                                       "Stationary spin" : "Tracking", ekf::AimPreview::duration);
+                }
                 const auto combined_view = model_view(overlay);
                 const auto rendered = Clock::now();
                 timing_sample[Rendering] = milliseconds(stage_started, rendered);
@@ -755,6 +886,33 @@ int main(int argc, char** argv) {
                     cv::imshow(config.blank_model_window, blank);
                 }
                 timing_sample[Display] = milliseconds(rendered);
+                if (gimbal && recorder && ++preview_frames % 150 == 0)
+                    cv::imwrite((recorder->directory() / ("follow-" + std::to_string(frame.timestamp_ns)
+                                + ".jpg")).string(), combined_view);
+                if (preview_csv.is_open()) {
+                    const auto displayed = unix_now_ns();
+                    for (int i=0; i<=ekf::AimPreview::intervals; ++i) {
+                        const auto& point = preview.points[i];
+                        preview_csv << frame.timestamp_ns << ',' << displayed << ',' << preview.solve_ms
+                                    << ',' << i << ',';
+                        if (point) {
+                            preview_csv << point->launch_ns << ',' << point->slot << ','
+                                        << point->reference.angle[0] << ',' << point->reference.angle[1]
+                                        << ',' << point->flight_seconds << ',' << point->residual_m;
+                        } else preview_csv << ",,,,,";
+                        preview_csv << ',' << preview.stationary_spin << ',' << preview.center_displacement_m;
+                        if (preview.fit) {
+                            const auto& state = preview.fitted(i);
+                            preview_csv << ',' << state.angle[0] << ',' << state.angle[1]
+                                        << ',' << state.rate[0] << ',' << state.rate[1]
+                                        << ',' << preview.fit->solve_ms << ',' << preview.fit->converged;
+                        } else preview_csv << ",,,,,,";
+                        preview_csv << '\n';
+                    }
+                    if (++preview_frames % 150 == 0)
+                        cv::imwrite((recorder->directory() / ("preview-" + std::to_string(frame.timestamp_ns)
+                                     + ".jpg")).string(), combined_view);
+                }
             }
             const auto frame_finished = Clock::now();
             timing_sample[FrameTotal] = milliseconds(frame.processing_started, frame_finished);
@@ -777,7 +935,7 @@ int main(int argc, char** argv) {
         } while (key != config.exit_key_code && !stop_requested &&
                  cv::getWindowProperty(config.model_window,cv::WND_PROP_VISIBLE) != 0);
 
-        if (gimbal) stop_gimbal("Stopped");
+        if (gimbal) gimbal->stop();
         timings.flush();
         cv::destroyAllWindows();
         return 0;

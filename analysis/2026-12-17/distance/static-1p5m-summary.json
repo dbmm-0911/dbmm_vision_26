@@ -1,0 +1,73 @@
+{
+  "run": "/home/dbmm/code/EKF/build/distance-static-1p5m-01",
+  "requested_chassis_distance_m": 1.5,
+  "actual_camera_to_target_root_distance_m": {
+    "count": 4346,
+    "median": 1.3303779354709433,
+    "p95": 1.3303779354709433,
+    "min": 1.3303778996519204,
+    "max": 1.3303779653216585
+  },
+  "duration_s": 30.000556358,
+  "frames": 1775,
+  "status": {
+    "updated": 1775
+  },
+  "stages": {
+    "no_candidate_frames": 0,
+    "raw_candidate_frames": 1775,
+    "refined_candidate_frames": 1775,
+    "PnP_success_frames": 1775,
+    "candidate_but_no_PnP_frames": 0,
+    "associated_frames": 1775,
+    "PnP_but_no_update_frames": 0
+  },
+  "candidate_sources": {
+    "neural": 1775
+  },
+  "light_bar_length_px": {
+    "count": 1775,
+    "median": 65.00593288077356,
+    "p95": 65.00593288077356,
+    "min": 65.00547128585036,
+    "max": 65.00593288077356
+  },
+  "light_pair_spacing_px": {
+    "count": 1775,
+    "median": 149.23541271268348,
+    "p95": 149.23541271268348,
+    "min": 149.2260743089327,
+    "max": 149.23541271268348
+  },
+  "neural_confidence": {
+    "count": 1775,
+    "median": 0.951171875,
+    "p95": 0.951171875,
+    "min": 0.951171875,
+    "max": 0.95166015625
+  },
+  "geometric_quality_not_probability": {
+    "count": 0
+  },
+  "accepted_reprojection_px": {
+    "count": 1775,
+    "median": 0.6769284175055351,
+    "p95": 0.6769284175055351,
+    "min": 0.6767749701632779,
+    "max": 0.6769284175055351
+  },
+  "max_update_gap_s": 0.043199521000000005,
+  "post_start_gimbal_commands": 0,
+  "shots": 0,
+  "example_image": "build/distance-static-1p5m-01/ekf/ekf-1797490706704651013/frames/00000000000000002200-01797490714149761974.png",
+  "matched_PnP_nearest_marker_error_m": {
+    "count": 1775,
+    "median": 0.0315262767511204,
+    "p95": 0.0315263265940782,
+    "min": 0.0315128027803474,
+    "max": 0.03152637143561688
+  },
+  "raw_candidate_frames_fraction": 1.0,
+  "PnP_success_frames_fraction": 1.0,
+  "associated_frames_fraction": 1.0
+}

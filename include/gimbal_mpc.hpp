@@ -1,7 +1,8 @@
 #pragma once
 
-#include "xy_mpc.hpp"
 #include "xyz_mpc.hpp"
+#include "aim_config.hpp"
+#include "fire_control.hpp"
 #include <cstdint>
 #include <optional>
 
@@ -9,6 +10,9 @@ namespace ekf {
 
 struct GimbalConfig {
     bool enabled = false;
+    AimConfig aim;
+    FireConfig fire;
+    ActuatorConfig actuator;
     MotionMpcConfig mpc{.horizon=20, .dt=0.05, .position_weight=80,
                         .velocity_weight=1, .acceleration_weight=0.005, .max_iterations=600};
     cv::Vec2d max_rate{3,2};                 // yaw、pitch，rad/s
@@ -19,6 +23,11 @@ struct GimbalConfig {
     double feedback_filter_seconds = 0.06;
     double command_delay_seconds = 0.03;
     double timeout_seconds = 0.2;
+    // Actuator MPC can replan more frequently than its prediction grid.
+    double control_period_seconds = 0;
+    double control_period() const {
+        return actuator.enabled && control_period_seconds>0 ? control_period_seconds : mpc.dt;
+    }
 };
 
 struct GimbalState {
@@ -35,6 +44,7 @@ struct GimbalPlan {
     bool converged = false;
     bool pitch_limited = false;
     bool recovering = false;
+    double primal_residual = 0, dual_residual = 0, solve_ms = 0;
 };
 
 double unwrap_near(double angle, double previous);
@@ -46,12 +56,14 @@ GimbalState line_of_sight(const XYZState& target, const XYZState& observer,
 class GimbalMpc {
 public:
     explicit GimbalMpc(GimbalConfig config = {});
+    // Angular references at dt, 2*dt, ... in tracking coordinates.
+    GimbalPlan solve_angles(const GimbalState& current, std::span<const GimbalState> target) const;
     // target 对应未来 dt..horizon*dt；observer 为当前相机光心位置及平移速度。
     GimbalPlan solve(const GimbalState& current, std::span<const XYZState> target,
                      const XYZState& observer = {}) const;
 private:
     GimbalConfig config_;
-    XYMpc solver_;
+    MotionMpc<2> solver_;
 };
 
 // MPC 规划连续的角度设定值，Talos PID 闭合实际角度环。
@@ -62,7 +74,8 @@ public:
     void reset();
     // 返回空值表示尚未到下一控制周期；首次/超时重启时从实际角度静止起步。
     std::optional<GimbalPlan> update(std::uint64_t command_timestamp_ns,
-        const GimbalState& feedback, std::span<const XYZState> target, const XYZState& observer = {});
+        const GimbalState& feedback, std::span<const XYZState> target, const XYZState& observer = {},
+        bool enforce_period = true);
 private:
     GimbalConfig config_;
     GimbalMpc solver_;

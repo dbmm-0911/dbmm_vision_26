@@ -1,0 +1,172 @@
+{
+  "scenario": "translation",
+  "run": "/home/dbmm/code/EKF/build/p4-live/translation-v5",
+  "events": {
+    "scenario": "translation",
+    "configured_spin_radps": 3.0,
+    "firing_enabled": false,
+    "events": [
+      {
+        "name": "simulator_start",
+        "timestamp_ns": "1797433293203821187"
+      },
+      {
+        "name": "ekf_start",
+        "timestamp_ns": "1797433295984266066"
+      },
+      {
+        "name": "warmup_end",
+        "timestamp_ns": "1797433302985631290"
+      },
+      {
+        "name": "translate_left_start",
+        "timestamp_ns": "1797433302985651980"
+      },
+      {
+        "name": "translate_left_end",
+        "timestamp_ns": "1797433307486788126"
+      },
+      {
+        "name": "translate_right_start",
+        "timestamp_ns": "1797433308487011616"
+      },
+      {
+        "name": "translate_right_end",
+        "timestamp_ns": "1797433312987762962"
+      },
+      {
+        "name": "translate_left_start",
+        "timestamp_ns": "1797433313988008795"
+      },
+      {
+        "name": "translate_left_end",
+        "timestamp_ns": "1797433318490985811"
+      },
+      {
+        "name": "translate_right_start",
+        "timestamp_ns": "1797433319491075615"
+      },
+      {
+        "name": "translate_right_end",
+        "timestamp_ns": "1797433323993934190"
+      },
+      {
+        "name": "translate_left_start",
+        "timestamp_ns": "1797433324994567210"
+      },
+      {
+        "name": "translate_left_end",
+        "timestamp_ns": "1797433329495547765"
+      },
+      {
+        "name": "translate_right_start",
+        "timestamp_ns": "1797433330495662711"
+      },
+      {
+        "name": "translate_right_end",
+        "timestamp_ns": "1797433334996715545"
+      },
+      {
+        "name": "motion_end",
+        "timestamp_ns": "1797433335996807458"
+      },
+      {
+        "name": "run_end",
+        "timestamp_ns": "1797433337996907988"
+      }
+    ],
+    "simulator_session": "/home/dbmm/code/EKF/build/p4-live/translation-v5/simulator/session-1797433293463761251",
+    "initial_framing": {
+      "sent_ns": "1797433295178587768",
+      "mode": "initial_alignment_only",
+      "scene_sequence": "214",
+      "target_id": "8589933502",
+      "yaw_rad": 0.0010925843502529434,
+      "pitch_rad": -0.0671677195531407
+    },
+    "completed": true
+  },
+  "truth_usage": "initial_framing_before_EKF_and_offline_evaluation_only",
+  "firing_enabled": false,
+  "exact_frame_truth_missing": 0,
+  "motion_duration_s": 33.011176168,
+  "frames": 1931,
+  "updated_frames": 1902,
+  "update_fraction": 0.9849818746763335,
+  "track_reinitializations_during_motion": 0,
+  "max_observation_age_s": 0.31110318000000003,
+  "interruption_duration_s": {
+    "count": 3,
+    "median": 0.17077550000000002,
+    "p95": 0.2923099979,
+    "max": 0.30581383100000004
+  },
+  "tracking_status_counts": {
+    "updated": 1902,
+    "predicted": 29
+  },
+  "candidate_sources": {
+    "geometric": 1927,
+    "neural": 4
+  },
+  "slot_matches": {
+    "0": 1902
+  },
+  "control_ticks": 660,
+  "sent_commands": 655,
+  "control_status_counts": {
+    "Tracking aim reference / actuator MPC": 655,
+    "Stopped: stale or unavailable observation / pose": 5
+  },
+  "center_xy_error_m": {
+    "count": 1931,
+    "median": 0.06954205022895656,
+    "p95": 0.10905535441059269,
+    "max": 0.2292611270723633
+  },
+  "matched_plate_error_m": {
+    "count": 1902,
+    "median": 0.043815455471350316,
+    "p95": 0.09389168228650799,
+    "max": 0.15996561258179856
+  },
+  "reference_tracking_error_deg": {
+    "count": 655,
+    "median": 0.1476913821549377,
+    "p95": 1.585010224355905,
+    "max": 4.160793174738779
+  },
+  "target_absolute_yaw_rate_radps": {
+    "count": 1931,
+    "median": 0.0,
+    "p95": 4.6055995e-05,
+    "max": 0.01825367
+  },
+  "yaw_rate_absolute_error_radps": {
+    "count": 1931,
+    "median": 0.23916992102963736,
+    "p95": 1.3233025067206832,
+    "max": 2.1996666117024724
+  },
+  "target_speed_estimation_window_s": 0.1,
+  "target_speed_mps": {
+    "count": 1931,
+    "median": 0.0,
+    "p95": 0.7585061434639744,
+    "max": 0.8575937087973685
+  },
+  "target_translation_span_m": 1.6929523021142616,
+  "frame_age_s": {
+    "count": 655,
+    "median": 0.049210954,
+    "p95": 0.073323523,
+    "max": 0.111260711
+  },
+  "mpc_solve_ms": {
+    "count": 655,
+    "median": 0.332238,
+    "p95": 0.4504274,
+    "max": 2.691607
+  },
+  "continuous_control_pass": false
+}

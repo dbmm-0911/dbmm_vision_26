@@ -1,0 +1,34 @@
+[
+  {
+    "variant": "calibrated-yaw",
+    "frames": 3832,
+    "updated": 3814,
+    "initializations": 1,
+    "max_inter_update_gap_s": 0.069928929,
+    "max_abs_yaw_rate": 3.83946
+  },
+  {
+    "variant": "baseline",
+    "frames": 3832,
+    "updated": 597,
+    "initializations": 5,
+    "max_inter_update_gap_s": 1.013068663,
+    "max_abs_yaw_rate": 220.987
+  },
+  {
+    "variant": "calibrated",
+    "frames": 3832,
+    "updated": 3814,
+    "initializations": 1,
+    "max_inter_update_gap_s": 0.069928929,
+    "max_abs_yaw_rate": 3.73669
+  },
+  {
+    "variant": "yaw",
+    "frames": 3832,
+    "updated": 1613,
+    "initializations": 13,
+    "max_inter_update_gap_s": 1.0209071140000001,
+    "max_abs_yaw_rate": 127.384
+  }
+]

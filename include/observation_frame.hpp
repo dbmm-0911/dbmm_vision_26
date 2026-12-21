@@ -15,6 +15,8 @@ struct CameraTransform {
     cv::Matx33d rotation;
     cv::Vec3d origin;
     std::optional<cv::Vec3d> pivot_origin;  // 同一跟踪系下的云台轴心，独立于相机安装杆臂。
+    std::optional<cv::Vec3d> muzzle_origin;
+    std::optional<GimbalTelemetry> actuator;
 };
 
 /// 将 PnP 位姿转换为跟踪坐标系下的观测，并保存同步坐标系的参考原点。

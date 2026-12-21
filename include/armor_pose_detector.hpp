@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -15,7 +16,14 @@ namespace ekf {
 
 /// 单块装甲板的检测框、四角点及置信度。
 struct ArmorDetection {
+    // Neural score or geometric fit quality; geometric_candidate identifies the source.
     float confidence = 0.0F;
+    bool network_corner_fallback = false;
+    bool light_refined = false;
+    bool geometric_candidate = false;
+    std::optional<std::array<cv::Point2f,4>> network_keypoints;
+    std::optional<std::array<float,4>> network_keypoint_confidence;
+    int light_color = 0; // 0 unknown, 1 red, 2 blue
     cv::Rect box;
     // 原图像素坐标，顺序为左上、左下、右下、右上。
     std::array<cv::Point2f, 4> keypoints{};
@@ -35,6 +43,10 @@ struct LightBarConfig {
     float core_length_ratio, min_core_occupancy;
     float min_endpoint_occupancy, relative_endpoint_occupancy, min_endpoint_length_ratio;
     cv::Vec2f area_ratio, spacing_ratio, length_ratio, displacement_limit;
+    bool allow_network_fallback=false;
+    bool geometric_fallback=false;
+    int target_color=0;
+    float fallback_confidence=.5F,fallback_keypoint_confidence=.9F;
 };
 
 enum class DetectorBackend { Cuda, Cpu, OpenVino };
@@ -53,6 +65,10 @@ struct DetectorConfig {
     bool cuda_fp16 = false;
     std::string cuda_engine_path;
 };
+
+// Pure decoder shared by all inference backends. Confidence/point identity survives filtering and NMS.
+std::vector<ArmorDetection> decode_armor_pose_output(const cv::Mat& output,const DetectorConfig& config,
+    cv::Size source_size,float scale,int pad_x,int pad_y);
 
 struct DetectorTimings {
     double letterbox_ms = 0.0;

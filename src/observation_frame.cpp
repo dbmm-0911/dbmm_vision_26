@@ -44,7 +44,9 @@ std::optional<CameraTransform> ObservationFrame::camera_transform(const Simulato
     return CameraTransform{
         published_to_tracking * config_.optical_to_published_camera,
         axis - *reference_origin_ + raw_to_tracking * offset,
-        axis - *reference_origin_};
+        axis - *reference_origin_,frame.muzzle_pose
+            ? std::optional<cv::Vec3d>(axis-*reference_origin_+raw_to_tracking*cv::Vec3d(frame.muzzle_pose->position.data()))
+            : std::nullopt,frame.actuator};
 }
 
 PlateMeasurement ObservationFrame::measurement(const ArmorObservation& observation,
@@ -64,8 +66,14 @@ PlateMeasurement ObservationFrame::measurement(const ArmorObservation& observati
         }
     }
     // 中心与姿态独立保留。初始化质量分数结合检测与角点置信度，并随重投影误差增大而衰减。
+    std::optional<cv::Matx33d> covariance;
+    if(observation.pose.translation_covariance)covariance=transform.rotation * *observation.pose.translation_covariance * transform.rotation.t();
+    std::optional<cv::Matx<double,6,6>> full;
+    if(observation.pose.pose_covariance){cv::Matx<double,6,6> rotation=cv::Matx<double,6,6>::zeros();
+        for(int block=0;block<2;++block)for(int r=0;r<3;++r)for(int c=0;c<3;++c)rotation(3*block+r,3*block+c)=transform.rotation(r,c);
+        full=rotation * *observation.pose.pose_covariance * rotation.t();}
     return {center, yaw, observation.pose.confidence * observation.detection_confidence /
-            (1.0 + observation.pose.reprojection_error_px), rotation};
+            (1.0 + observation.pose.reprojection_error_px), rotation,covariance,full};
 }
 
 PlateOutline outline(cv::Vec3d center, cv::Vec3d horizontal, cv::Vec3d vertical,

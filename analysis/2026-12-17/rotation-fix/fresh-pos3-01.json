@@ -1,0 +1,19 @@
+{
+  "passed": true,
+  "frames": 3704,
+  "visible_frames": 3704,
+  "first_failures": {},
+  "max_visible_observation_age_s": 0.06949456100000001,
+  "failures": [],
+  "incomplete": [],
+  "accuracy_is_gate": false,
+  "motion_speed": null,
+  "scenario_motion": {
+    "valid": true,
+    "actual_signed_rate_median_radps": 3.0007950326609674,
+    "root_xy_span_m": 0.0,
+    "max_tilt_deg": 0.00011023933784078302,
+    "clock": "capture UTC, 100ms centered derivative"
+  },
+  "scope": "single run; campaign still requires three repetitions per scenario; no deliberate occlusion"
+}

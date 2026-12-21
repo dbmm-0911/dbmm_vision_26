@@ -1,0 +1,169 @@
+{
+  "source": "actual_RGB_actual_Bevy_Talos_projectiles",
+  "events": {
+    "source": "real_visual_real_simulator",
+    "engine_pid": 260616,
+    "start_ns": "1797430502004778837",
+    "simulator_session": "/home/dbmm/code/EKF/build/p3-live/simulator/session-1797430502263215670",
+    "initial_alignment": {
+      "sent_ns": "1797430504415943345",
+      "mode": "initial_alignment_only",
+      "scene_sequence": "315",
+      "target_id": "8589933501",
+      "yaw_rad": 0.0010925879438379326,
+      "pitch_rad": -0.06716793980844135
+    },
+    "dry_start_ns": "1797430505222326496",
+    "dry_end_ns": "1797430520536846867",
+    "dry_qualified_frames": 200,
+    "dry_predicted_plane_hit_fraction": 1.0,
+    "fire_start_ns": "1797430520701294114",
+    "rotation_start_ns": "1797430534078160917",
+    "rotation_end_ns": "1797430546455172356",
+    "fire_end_ns": "1797430548769413307",
+    "completed": true
+  },
+  "geometry_is_offline_evaluation_only": true,
+  "scene_frames": 7509,
+  "shots": 43,
+  "armor_hits": 43,
+  "phases": {
+    "dry": {
+      "ticks": 209,
+      "sent_commands": 206,
+      "fire_requests": 0,
+      "applied_fire_commands": 0,
+      "status_counts": {
+        "Stopped: stale or unavailable observation / pose": 3,
+        "Tracking aim reference / actuator MPC": 206
+      },
+      "fire_reasons": {
+        "no_control_solution": 3,
+        "disabled": 206
+      },
+      "observed_shots_at_end": 0,
+      "observed_hits_at_end": 0,
+      "frame_age_s": {
+        "count": 206,
+        "median": 0.041304214500000005,
+        "p95": 0.05342180975,
+        "max": 0.068326393
+      },
+      "solve_ms": {
+        "count": 206,
+        "median": 0.31175149999999996,
+        "p95": 1.31035725,
+        "max": 2.8681
+      },
+      "reference_ms": {
+        "count": 206,
+        "median": 5.255167,
+        "p95": 6.56937075,
+        "max": 8.950201
+      },
+      "ekf_session": "/home/dbmm/code/EKF/build/p3-live/ekf-dry/ekf-1797430505311863457",
+      "image_frames": 5,
+      "tracking_status_counts": {
+        "initialized": 1,
+        "updated": 608
+      },
+      "raw_candidate_sources": {
+        "geometric": 609
+      },
+      "matched_PnP_nearest_enemy_marker_error_m": {
+        "count": 609,
+        "median": 0.018745895875827003,
+        "p95": 0.07668289445268847,
+        "max": 0.07793799607534477
+      }
+    },
+    "fire": {
+      "ticks": 466,
+      "sent_commands": 389,
+      "fire_requests": 43,
+      "applied_fire_commands": 43,
+      "status_counts": {
+        "Stopped: stale or unavailable observation / pose": 77,
+        "Tracking aim reference / actuator MPC": 389
+      },
+      "fire_reasons": {
+        "no_control_solution": 77,
+        "outside_plate_envelope": 44,
+        "settling": 52,
+        "ready": 43,
+        "cooldown": 141,
+        "not_aligned": 44,
+        "unqualified_visual_observation": 65
+      },
+      "observed_shots_at_end": 43,
+      "observed_hits_at_end": 43,
+      "frame_age_s": {
+        "count": 389,
+        "median": 0.042163106,
+        "p95": 0.055283123799999986,
+        "max": 0.06869755
+      },
+      "solve_ms": {
+        "count": 389,
+        "median": 0.381377,
+        "p95": 2.7522201999999982,
+        "max": 4.119041
+      },
+      "reference_ms": {
+        "count": 389,
+        "median": 5.294484,
+        "p95": 6.451392599999999,
+        "max": 7.983926
+      },
+      "ekf_session": "/home/dbmm/code/EKF/build/p3-live/ekf-fire/ekf-1797430520787099128",
+      "image_frames": 17,
+      "tracking_status_counts": {
+        "initialized": 4,
+        "updated": 1100,
+        "predicted": 267
+      },
+      "raw_candidate_sources": {
+        "geometric": 1280,
+        "neural": 98
+      },
+      "matched_PnP_nearest_enemy_marker_error_m": {
+        "count": 1104,
+        "median": 0.034894112323274676,
+        "p95": 0.0782272147749838,
+        "max": 0.1197652644982008
+      }
+    }
+  },
+  "counter_consistency_passed": true,
+  "fire_request_phases": {
+    "static_before": 32,
+    "rotating": 4,
+    "static_after": 7
+  },
+  "send_to_first_apply_ms": {
+    "count": 43,
+    "median": 8.254261,
+    "p95": 12.4563018,
+    "max": 14.199022
+  },
+  "static_end_counters": {
+    "shots": 32,
+    "hits": 32
+  },
+  "static_target_yaw_rate_radps": {
+    "count": 2258,
+    "median": 0.0,
+    "p95": 0.00033887522750000027,
+    "max": 0.40236807
+  },
+  "rotation_end_counters": {
+    "shots": 36,
+    "hits": 36
+  },
+  "rotation_target_yaw_rate_radps": {
+    "count": 1775,
+    "median": 0.4000025,
+    "p95": 0.40017691099999997,
+    "max": 0.40290993
+  }
+}

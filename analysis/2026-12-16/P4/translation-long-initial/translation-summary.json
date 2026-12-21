@@ -1,0 +1,173 @@
+{
+  "scenario": "translation",
+  "run": "/home/dbmm/code/EKF/build/p4-live/translation-v2",
+  "events": {
+    "scenario": "translation",
+    "configured_spin_radps": 3.0,
+    "firing_enabled": false,
+    "events": [
+      {
+        "name": "simulator_start",
+        "timestamp_ns": "1797432811364296928"
+      },
+      {
+        "name": "ekf_start",
+        "timestamp_ns": "1797432814142616563"
+      },
+      {
+        "name": "warmup_end",
+        "timestamp_ns": "1797432821142721162"
+      },
+      {
+        "name": "translate_left_start",
+        "timestamp_ns": "1797432821142741430"
+      },
+      {
+        "name": "translate_left_end",
+        "timestamp_ns": "1797432825643459700"
+      },
+      {
+        "name": "translate_right_start",
+        "timestamp_ns": "1797432826643555834"
+      },
+      {
+        "name": "translate_right_end",
+        "timestamp_ns": "1797432831144618409"
+      },
+      {
+        "name": "translate_left_start",
+        "timestamp_ns": "1797432832144714377"
+      },
+      {
+        "name": "translate_left_end",
+        "timestamp_ns": "1797432836646966999"
+      },
+      {
+        "name": "translate_right_start",
+        "timestamp_ns": "1797432837647052670"
+      },
+      {
+        "name": "translate_right_end",
+        "timestamp_ns": "1797432842148399169"
+      },
+      {
+        "name": "translate_left_start",
+        "timestamp_ns": "1797432843148525901"
+      },
+      {
+        "name": "translate_left_end",
+        "timestamp_ns": "1797432847649504598"
+      },
+      {
+        "name": "translate_right_start",
+        "timestamp_ns": "1797432848649606936"
+      },
+      {
+        "name": "translate_right_end",
+        "timestamp_ns": "1797432853150788453"
+      },
+      {
+        "name": "motion_end",
+        "timestamp_ns": "1797432854150877198"
+      },
+      {
+        "name": "run_end",
+        "timestamp_ns": "1797432856152491577"
+      }
+    ],
+    "simulator_session": "/home/dbmm/code/EKF/build/p4-live/translation-v2/simulator/session-1797432811641145480",
+    "initial_framing": {
+      "sent_ns": "1797432813337082862",
+      "mode": "initial_alignment_only",
+      "scene_sequence": "243",
+      "target_id": "8589933501",
+      "yaw_rad": 0.001092585473245713,
+      "pitch_rad": -0.06716778838276721
+    },
+    "completed": true
+  },
+  "truth_usage": "initial_framing_before_EKF_and_offline_evaluation_only",
+  "firing_enabled": false,
+  "exact_frame_truth_missing": 1,
+  "motion_duration_s": 33.008156036,
+  "frames": 1950,
+  "updated_frames": 1115,
+  "update_fraction": 0.5717948717948718,
+  "track_reinitializations_during_motion": 4,
+  "max_observation_age_s": 3.3429006070000002,
+  "interruption_duration_s": {
+    "count": 10,
+    "median": 0.019638695,
+    "p95": 3.3442809168000003,
+    "max": 3.3524364810000002
+  },
+  "tracking_status_counts": {
+    "updated": 1111,
+    "predicted": 300,
+    "uninitialized": 535,
+    "initialized": 4
+  },
+  "candidate_sources": {
+    "geometric": 1045,
+    "neural": 72
+  },
+  "slot_matches": {
+    "0": 1115
+  },
+  "control_ticks": 719,
+  "sent_commands": 152,
+  "control_status_counts": {
+    "Tracking aim reference / actuator MPC": 152,
+    "Stopped: stale or unavailable observation / pose": 567
+  },
+  "center_xy_error_m": {
+    "count": 1415,
+    "median": 0.07818497565438977,
+    "p95": 0.1627399241082018,
+    "max": 0.4761897250068191
+  },
+  "matched_plate_error_m": {
+    "count": 1115,
+    "median": 0.06619581436023314,
+    "p95": 0.12293075904880733,
+    "max": 0.18346874007837946
+  },
+  "reference_tracking_error_deg": {
+    "count": 152,
+    "median": 8.807071076975912,
+    "p95": 20.33849304417528,
+    "max": 22.953030589189428
+  },
+  "target_absolute_yaw_rate_radps": {
+    "count": 1949,
+    "median": 0.0,
+    "p95": 0.00012667600799999996,
+    "max": 0.018332794
+  },
+  "yaw_rate_absolute_error_radps": {
+    "count": 1415,
+    "median": 0.1298858013617627,
+    "p95": 0.942991574874646,
+    "max": 2.1461789200653536
+  },
+  "target_speed_mps": {
+    "count": 1949,
+    "median": 0.6188153725937715,
+    "p95": 1.1974905658557649,
+    "max": 2.322714425299565
+  },
+  "target_translation_span_m": 2.958158478758876,
+  "frame_age_s": {
+    "count": 152,
+    "median": 0.041462428999999995,
+    "p95": 0.04993064309999999,
+    "max": 0.058127917
+  },
+  "mpc_solve_ms": {
+    "count": 152,
+    "median": 1.5185849999999999,
+    "p95": 2.4636902,
+    "max": 3.371584
+  },
+  "continuous_control_pass": false
+}

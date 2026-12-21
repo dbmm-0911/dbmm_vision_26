@@ -1,0 +1,4 @@
+closed_loop_rmse_rad=0.0001812 max_error_rad=0.000263277 max_solve_ms=0.262622 converged_ticks=160/160
+constrained_step_final_error_rad=8.3854e-11
+mismatched_model_rmse_rad=0.000581908
+talos_pid_equation_rmse_rad=0.00142945

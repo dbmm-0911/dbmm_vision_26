@@ -3,6 +3,7 @@
 #include <Eigen/Core>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 #include <opencv2/core.hpp>
@@ -22,6 +23,8 @@ struct PlateMeasurement {
     std::optional<double> yaw;
     double quality;
     std::optional<cv::Matx33d> rotation;
+    std::optional<cv::Matx33d> position_covariance;
+    std::optional<cv::Matx<double,6,6>> pose_covariance;
 };
 
 /// 装甲板固定安装参数。方位角和俯仰角均使用弧度。
@@ -61,10 +64,17 @@ struct TrackerConfig {
     double tilt_rate_decay_seconds;
     double min_radius;
     double max_radius;
+    double divergence_yaw_rate = 12.0;
 };
 
 double wrap_angle(double angle);
 double mahalanobis_squared(const Eigen::VectorXd& innovation, const Eigen::MatrixXd& covariance);
+
+// Pure model entry points used by the filter and independent numerical audits.
+RobotCovariance robot_transition(double seconds);
+RobotCovariance robot_process_noise(const TrackerConfig& config, double seconds);
+PredictedPlate robot_plate_model(const TrackerConfig& config, const RobotState& state,
+                                int reference_height_group, std::size_t slot);
 
 /// 多个匹配共享一次滤波更新，按行堆叠各自的创新和观测雅可比。
 struct JointObservation {
@@ -75,6 +85,15 @@ struct JointObservation {
     // 联合创新协方差 S = H·P·Hᵀ + R，同时用于关联检验与计算增益。
     Eigen::MatrixXd covariance;
     bool has_orientation = false;
+    bool geometry_observable = false; // full poses on nonparallel slots from both geometry groups
+};
+
+struct TrackerSnapshot {
+    RobotState state;
+    RobotCovariance covariance;
+    int height_group;
+    cv::Vec2d tilt_rate; // diagnostic only; excluded from the 17-state predictor
+    std::uint64_t timestamp_ns = 0; // Assigned by predictAt; plain snapshot() has no clock binding.
 };
 
 /// 维护底盘运动状态与装甲板几何量，支持逐帧预测和多观测联合更新。
@@ -83,11 +102,24 @@ public:
     explicit RobotTracker(TrackerConfig config);
 
     bool initialized() const { return height_group_.has_value(); }
+    std::optional<TrackerSnapshot> snapshot() const {
+        if (!initialized()) return std::nullopt;
+        return TrackerSnapshot{state_, covariance_, *height_group_, tilt_rate_};
+    }
+    // Absolute-time, non-mutating query. Both arguments use the same Unix clock domain.
+    TrackerSnapshot predictAt(std::uint64_t state_timestamp_ns, std::uint64_t query_timestamp_ns) const;
     std::optional<PlateMatch> initialize(const std::vector<PlateMeasurement>& observations);
     void predict(double seconds);
     bool update(const JointObservation& joint);
+    // Call once after association. Invalidates a divergent posterior before publication.
+    const char* reset_if_divergent(const std::vector<PlateMeasurement>& observations,
+                                   bool matched, double dt);
 
     /// 读取当前或向前外推指定秒数后的槽位预测，不改变滤波状态。调用前须初始化。
+    // Conditional forecast with a stationary chassis center. Leaves the live EKF untouched.
+    RobotTracker stationary_center_forecast() const;
+    PredictedPlate predicted_plate(std::size_t slot, double seconds) const;
+    cv::Vec3d predicted_plate_center(std::size_t slot, double seconds) const;
     std::array<PredictedPlate, 4> plates(double seconds = 0.0) const;
     /// 读取当前或向前外推指定秒数后的底盘中心，不改变滤波状态。
     cv::Vec3d center(double seconds = 0.0) const;
@@ -110,10 +142,12 @@ private:
     RobotState state_ = RobotState::Zero();
     RobotCovariance covariance_ = RobotCovariance::Zero();
     std::optional<int> height_group_;
-    // 顺序为俯仰、横滚，单位 rad/s。由姿态样本更新，并在无新姿态时随时间衰减。
+    // Diagnostic tilt rates only; not an unmodelled input to the 17-state EKF.
     cv::Vec2d tilt_rate_{};
     std::optional<cv::Vec2d> last_tilt_sample_;
     double tilt_sample_age_ = 0.0;
+    double excessive_rate_seconds_ = 0.0;
+    double rejected_seconds_ = 0.0;
 };
 
 }  // namespace ekf

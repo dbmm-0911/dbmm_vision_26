@@ -1,0 +1,103 @@
+{
+    "schema_version": 1,
+    "geometry_passed": 1,
+    "frames": 42,
+    "sequence_gaps": 0,
+    "paused_frames": 0,
+    "visible_plates": 54,
+    "geometry_rejected": 0,
+    "configured_rejected": 0,
+    "joined_results": 0,
+    "missing_results": 0,
+    "processed_frames": 0,
+    "configured_position_error_m": {
+        "count": 54,
+        "mean": 0.060724133044279226,
+        "rmse": 0.073916491761156652,
+        "p95": 0.15658013996308284,
+        "max": 0.16251276373161544
+    },
+    "calibrated_position_error_m": {
+        "count": 54,
+        "mean": 4.7749229937942726e-06,
+        "rmse": 7.9891306576825197e-06,
+        "p95": 2.3347426522129351e-05,
+        "max": 2.5839385067923329e-05
+    },
+    "calibrated_rotation_error_deg": {
+        "count": 54,
+        "mean": 0.00039382774098483856,
+        "rmse": 0.00082634687977656176,
+        "p95": 0.0023725480202802869,
+        "max": 0.0025195530062223593
+    },
+    "calibrated_reprojection_px": {
+        "count": 54,
+        "mean": 0.00035588780988792852,
+        "rmse": 0.00047071525454923002,
+        "p95": 0.0010591402367601487,
+        "max": 0.0011952609880106287
+    },
+    "nearest_plate_error_m": {
+        "count": 0
+    },
+    "recorded_state_replay_max_abs_error": {
+        "count": 0
+    },
+    "marker_width_m": {
+        "count": 168,
+        "mean": 0.13377053111085258,
+        "rmse": 0.13377053111085721,
+        "p95": 0.13377055160257673,
+        "max": 0.13377055160257745
+    },
+    "marker_height_m": {
+        "count": 168,
+        "mean": 0.053887313650579985,
+        "rmse": 0.053887313650580727,
+        "p95": 0.053887320436629561,
+        "max": 0.053887320436629638
+    },
+    "light_axis_spacing_m": {
+        "count": 168,
+        "mean": 0.12869139857756062,
+        "rmse": 0.1286913985775604,
+        "p95": 0.12869139857756096,
+        "max": 0.12869139857756162
+    },
+    "light_axis_length_m": {
+        "count": 168,
+        "mean": 0.059622100328252089,
+        "rmse": 0.059622100328252152,
+        "p95": 0.059622100328252242,
+        "max": 0.059622100328252325
+    },
+    "marker_to_mesh_axis_endpoint_distance_m": {
+        "count": 672,
+        "mean": 0.0074538311361078665,
+        "rmse": 0.0074540855349538495,
+        "p95": 0.0074974795035413246,
+        "max": 0.0074974795035425345
+    },
+    "raw_marker_corner_rms_px": {
+        "count": 0
+    },
+    "refined_marker_corner_rms_px": {
+        "count": 0
+    },
+    "refined_mesh_axis_corner_rms_px": {
+        "count": 0
+    },
+    "vision_pnp_position_error_m": {
+        "count": 0
+    },
+    "vision_pnp_rotation_error_deg": {
+        "count": 0
+    },
+    "synchronized_camera_position_error_m": {
+        "count": 0
+    },
+    "synchronized_camera_rotation_error_deg": {
+        "count": 0
+    }
+}

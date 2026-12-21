@@ -41,6 +41,9 @@ struct MotionPlan {
     std::vector<MotionState<Axes>> predicted;   // 从下一步开始
     int iterations;
     bool converged;
+    double primal_residual = 0;
+    double dual_residual = 0;
+    double solve_ms = 0;
 };
 
 template<int Axes>

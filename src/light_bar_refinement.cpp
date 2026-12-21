@@ -309,17 +309,38 @@ void refine_armor_keypoints(const cv::Mat& bgr, std::vector<ArmorDetection>& det
     // 保留亮且有颜色的像素，灰度数字与深色底板不进入灯条前景。
     ForegroundMask foreground(bgr, config);
 
+    const auto color=[&](const Endpoints& bar) {
+        const auto center=(bar[0]+bar[1])*.5F;
+        const int radius=std::max(4,cvRound(cv::norm(bar[1]-bar[0])*.25));
+        const cv::Rect roi=(cv::Rect(cvRound(center.x)-radius,cvRound(center.y)-radius,2*radius+1,2*radius+1)&cv::Rect({},bgr.size()));
+        if(roi.empty())return 0;
+        cv::Mat hsv;cv::cvtColor(bgr(roi),hsv,cv::COLOR_BGR2HSV);int red=0,blue=0;
+        for(int y=0;y<hsv.rows;++y)for(int x=0;x<hsv.cols;++x){auto v=hsv.at<cv::Vec3b>(y,x);if(v[1]<80||v[2]<60)continue;blue+=v[0]>=90&&v[0]<=140;red+=v[0]<=25||v[0]>=165;}
+        return blue>=10&&blue>2*red?2:red>=10&&red>2*blue?1:0;
+    };
     // 左右灯条都须成功精修。还要检查组合后的四边形几何，失败的候选直接移除。
     auto detection = detections.begin();
     while (detection != detections.end()) {
+        if(detection->light_refined){++detection;continue;}
         auto& points = detection->keypoints;
         const Endpoints left{points[0], points[1]};
         const Endpoints right{points[3], points[2]};
         const float spacing = 0.5F * static_cast<float>(
             cv::norm(left[0] + left[1] - right[0] - right[1]));
+        const int left_color=color(left),right_color=color(right);
+        detection->light_color=left_color==right_color?left_color:0;
+        if(config.target_color&&detection->light_color!=config.target_color){detection=detections.erase(detection);continue;}
+        const auto fallback=[&] {
+            return config.allow_network_fallback&&detection->light_color!=0&&
+                detection->confidence>=config.fallback_confidence&&
+                std::all_of(detection->keypoint_confidence.begin(),detection->keypoint_confidence.end(),[&](float v){return v>=config.fallback_keypoint_confidence;})&&
+                cv::isContourConvex(std::vector<cv::Point2f>(points.begin(),points.end()))&&
+                std::abs(cv::contourArea(std::vector<cv::Point2f>(points.begin(),points.end())))>=config.min_area;
+        };
         const auto left_refined = refine_light_bar(foreground, left, spacing, config);
         const auto right_refined = refine_light_bar(foreground, right, spacing, config);
         if (!left_refined || !right_refined) {
+            if(fallback()){detection->network_corner_fallback=true;++detection;continue;}
             detection = detections.erase(detection);
             continue;
         }
@@ -327,10 +348,12 @@ void refine_armor_keypoints(const cv::Mat& bgr, std::vector<ArmorDetection>& det
         const std::array<cv::Point2f, 4> refined{
             (*left_refined)[0], (*left_refined)[1], (*right_refined)[1], (*right_refined)[0]};
         if (!is_plausible_refinement(points, refined, config)) {
+            if(fallback()){detection->network_corner_fallback=true;++detection;continue;}
             detection = detections.erase(detection);
             continue;
         }
         points = refined;
+        detection->light_refined=true;
         ++detection;
     }
 }

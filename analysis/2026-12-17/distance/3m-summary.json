@@ -1,0 +1,67 @@
+{
+  "run": "/home/dbmm/code/EKF/build/distance-3m-01",
+  "requested_chassis_distance_m": 3.0,
+  "actual_camera_to_target_root_distance_m": {
+    "count": 8534,
+    "median": 2.870825358320158,
+    "p95": 2.9860683620909376,
+    "min": 2.8350077607693804,
+    "max": 2.986090052249741
+  },
+  "duration_s": 60.065409647,
+  "frames": 3555,
+  "status": {
+    "updated": 3428,
+    "predicted": 127
+  },
+  "stages": {
+    "no_candidate_frames": 0,
+    "raw_candidate_frames": 3555,
+    "refined_candidate_frames": 3555,
+    "PnP_success_frames": 3555,
+    "candidate_but_no_PnP_frames": 0,
+    "associated_frames": 3428,
+    "PnP_but_no_update_frames": 127
+  },
+  "candidate_sources": {
+    "neural": 3555
+  },
+  "light_bar_length_px": {
+    "count": 3555,
+    "median": 27.570709348294244,
+    "p95": 28.042355214737288,
+    "min": 27.083970094539975,
+    "max": 28.115906770779937
+  },
+  "light_pair_spacing_px": {
+    "count": 3555,
+    "median": 64.79995692255136,
+    "p95": 65.05188775383519,
+    "min": 64.14062217524797,
+    "max": 65.09322404112613
+  },
+  "neural_confidence": {
+    "count": 3555,
+    "median": 0.875,
+    "p95": 0.8984375,
+    "min": 0.77197265625,
+    "max": 0.9150390625
+  },
+  "geometric_quality_not_probability": {
+    "count": 0
+  },
+  "accepted_reprojection_px": {
+    "count": 3555,
+    "median": 0.20750141737924932,
+    "p95": 0.42429973363220663,
+    "min": 0.055701515079522944,
+    "max": 0.4695140572064434
+  },
+  "max_update_gap_s": 0.181121046,
+  "post_start_gimbal_commands": 0,
+  "shots": 0,
+  "example_image": "build/distance-3m-01/ekf/ekf-1797490373506280707/frames/00000000000000002600-01797490385535706019.png",
+  "raw_candidate_frames_fraction": 1.0,
+  "PnP_success_frames_fraction": 1.0,
+  "associated_frames_fraction": 0.9642756680731365
+}

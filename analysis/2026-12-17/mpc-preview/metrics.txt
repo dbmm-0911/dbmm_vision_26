@@ -1,0 +1,1 @@
+frames=484 converged=484 mean_ms=1.60483 max_rate_rad_s=[1.19413, 0.139428] max_acc_rad_s2=[10.7452, 2.2921] max_abs_pitch_rad=0.0999143

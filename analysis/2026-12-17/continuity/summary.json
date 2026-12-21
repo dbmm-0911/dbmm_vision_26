@@ -1,0 +1,28 @@
+{
+  "simulator_pid": 15534,
+  "elapsed_s": 15.000910102,
+  "warmup_cycles": 3,
+  "frames": 886,
+  "matched": 886,
+  "tracker_status": {
+    "initialized": 1,
+    "updated": 885
+  },
+  "max_observation_interval_ms": 97.454112,
+  "median_yaw_rate_radps": 7.397072509281227,
+  "commands": 301,
+  "read_confirmations": 300,
+  "control_status": {
+    "Tracking aim reference / kinematic MPC": 301
+  },
+  "stopped_cycles": 0,
+  "skipped_ticks": 0,
+  "max_control_tick_gap_ms": 52.251416,
+  "max_send_gap_ms": 53.480717,
+  "max_abs_clock_step_ms": 0.009156,
+  "converged": 301,
+  "solve_ms_mean": 2.6162218637873758,
+  "fire_requests": 0,
+  "stop_consumed": true,
+  "subscription_restored": true
+}

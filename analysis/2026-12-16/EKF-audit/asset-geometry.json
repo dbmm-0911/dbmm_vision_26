@@ -1,0 +1,18 @@
+{
+  "source": "independent_GLB_mesh_fit",
+  "asset_sha256": "1cc0a3cd1ab05bc9822b616271db3afb64d078e56b9bbf452a8acc6d9bad0a6f",
+  "frames": 42,
+  "geometry_mean": [
+    0.20917129688651326,
+    -0.000598816900780369,
+    0.013999963959800459
+  ],
+  "body_center_offset_group0": [
+    0.007943509070329313,
+    0.00015044735985124402,
+    -0.07618304852877306
+  ],
+  "max_center_residual_m": 3.802690849526576e-08,
+  "max_normal_residual_deg": 0.005443337516033913,
+  "scope": "rigid four-slot geometry only; no PnP endpoint or stochastic-filter validation"
+}

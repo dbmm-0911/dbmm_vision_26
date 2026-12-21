@@ -1,4 +1,5 @@
 #include "gimbal_mpc.hpp"
+#include "motion_mpc_impl.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -58,20 +59,34 @@ GimbalPlan GimbalMpc::solve(const GimbalState& current, std::span<const XYZState
                            const XYZState& observer) const {
     if (target.size() != static_cast<std::size_t>(config_.mpc.horizon))
         throw std::invalid_argument("Invalid gimbal target horizon");
-    for (int axis = 0; axis < 2; ++axis)
-        if (!std::isfinite(current.angle[axis]) || !std::isfinite(current.rate[axis]))
-            throw std::invalid_argument("Non-finite gimbal feedback");
-    if (std::abs(current.angle[1]) >= std::numbers::pi/2)
-        throw std::invalid_argument("Singular gimbal feedback pitch");
-    std::vector<XYState> reference;
-    reference.reserve(target.size());
-    GimbalPlan result;
+    std::vector<GimbalState> angles;
+    angles.reserve(target.size());
     double yaw = current.angle[0];
     for (std::size_t i = 0; i < target.size(); ++i) {
         auto future_observer = observer;
         future_observer.position += observer.velocity*((i+1)*config_.mpc.dt);
         auto r = line_of_sight(target[i],future_observer,yaw,config_.min_target_distance);
         yaw = r.angle[0];
+        angles.push_back(r);
+    }
+    return solve_angles(current, angles);
+}
+
+GimbalPlan GimbalMpc::solve_angles(const GimbalState& current,
+                                   std::span<const GimbalState> target) const {
+    if (target.size() != static_cast<std::size_t>(config_.mpc.horizon))
+        throw std::invalid_argument("Invalid angular reference horizon");
+    for (int axis = 0; axis < 2; ++axis)
+        if (!std::isfinite(current.angle[axis]) || !std::isfinite(current.rate[axis]))
+            throw std::invalid_argument("Non-finite gimbal feedback");
+    if (std::abs(current.angle[1]) >= std::numbers::pi/2)
+        throw std::invalid_argument("Singular gimbal feedback pitch");
+    std::vector<MotionState<2>> reference;
+    reference.reserve(target.size());
+    GimbalPlan result;
+    double yaw = current.angle[0];
+    for (auto r : target) {
+        r.angle[0] = yaw = unwrap_near(r.angle[0],yaw);
         const double pitch = std::clamp(r.angle[1],config_.min_pitch,config_.max_pitch);
         if (pitch != r.angle[1]) {
             r.angle[1] = pitch;
@@ -92,6 +107,9 @@ GimbalPlan GimbalMpc::solve(const GimbalState& current, std::span<const XYZState
     result.acceleration = plan.acceleration;
     result.converged = plan.converged;
     result.iterations = plan.iterations;
+    result.primal_residual = plan.primal_residual;
+    result.dual_residual = plan.dual_residual;
+    result.solve_ms = plan.solve_ms;
     for (const auto& s : plan.predicted) result.predicted.push_back({s.position,s.velocity});
     const auto& next = result.predicted.front();
     result.command_angle = next.angle;
@@ -106,7 +124,7 @@ void GimbalFollower::reset() {
 }
 
 std::optional<GimbalPlan> GimbalFollower::update(std::uint64_t ns, const GimbalState& feedback,
-        std::span<const XYZState> target, const XYZState& observer) {
+        std::span<const XYZState> target, const XYZState& observer, bool enforce_period) {
     for (int axis = 0; axis < 2; ++axis)
         if (!std::isfinite(feedback.angle[axis]) || !std::isfinite(feedback.rate[axis]))
             throw std::invalid_argument("Non-finite gimbal feedback");
@@ -114,7 +132,7 @@ std::optional<GimbalPlan> GimbalFollower::update(std::uint64_t ns, const GimbalS
     if (command_) {
         if (ns <= previous_ns_) return std::nullopt;
         const double elapsed = (ns-previous_ns_)*1e-9;
-        if (elapsed+1e-9 < config_.mpc.dt) return std::nullopt;
+        if (enforce_period && elapsed+1e-9 < config_.mpc.dt) return std::nullopt;
         if (elapsed > std::min(config_.timeout_seconds,config_.mpc.horizon*config_.mpc.dt)) current_command.reset();
         else {
             // 沿上次已规划的轨迹推进到实际发送时刻，适应 50/67 ms 等不规则命令间隔。

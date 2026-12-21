@@ -1,0 +1,87 @@
+{
+  "source": "virtual_target_real_Talos_actuator",
+  "visual_pipeline_validated": false,
+  "events": {
+    "engine_pid": 196344,
+    "source": "virtual_target_real_actuator",
+    "started_ns": "1797344673579944866",
+    "simulator_session": "/home/dbmm/code/bevy_robomaster_simulator/build/p2-actuator-final/session-1797344673836346700",
+    "probe_start_ns": "1797344675399998520",
+    "exit_code": 0,
+    "runtime_samples": 1095,
+    "subscription_off_samples": 0,
+    "probe_end_ns": "1797344697418600261"
+  },
+  "feedback_frames": 4730,
+  "control_ticks": 441,
+  "commands_sent": 439,
+  "commands_acknowledged_and_applied": 439,
+  "status_counts": {
+    "Stopped: solve result expired or invalidated": 1,
+    "Stopped: stale or unavailable observation / pose": 1,
+    "Tracking aim reference / actuator MPC": 439
+  },
+  "feedback_angle_range_deg": {
+    "yaw": [
+      -0.007251267539729414,
+      8.893623193625436
+    ],
+    "pitch": [
+      24.98175664514374,
+      28.288637365923556
+    ]
+  },
+  "phase_error": {
+    "static": {
+      "samples": 150,
+      "rmse_rad": 0.00048442901598768994,
+      "rmse_deg": 0.027755738089770114,
+      "p95_deg": 0.027756120760863517,
+      "max_deg": 0.027756120766794273
+    },
+    "moving": {
+      "samples": 200,
+      "rmse_rad": 0.002195834536085324,
+      "rmse_deg": 0.12581205142675614,
+      "p95_deg": 0.19320268269242183,
+      "max_deg": 0.19942564761380024
+    }
+  },
+  "frame_age_s": {
+    "count": 439,
+    "median": 0.018548826,
+    "p95": 0.021390653199999998,
+    "max": 0.033244873
+  },
+  "solve_ms": {
+    "count": 439,
+    "median": 0.264309,
+    "p95": 0.3778177,
+    "max": 2.122779
+  },
+  "reference_ms": {
+    "count": 439,
+    "median": 5.230722,
+    "p95": 6.475013299999999,
+    "max": 7.168002
+  },
+  "send_to_receive_ms": {
+    "count": 439,
+    "median": 2.2855559999999997,
+    "p95": 4.183531099999998,
+    "max": 5.504639999999999
+  },
+  "send_to_first_apply_ms": {
+    "count": 439,
+    "median": 5.738804,
+    "p95": 8.033654899999998,
+    "max": 9.189917999999999
+  },
+  "control_to_first_apply_ms": {
+    "count": 439,
+    "median": 11.65688,
+    "p95": 13.803541999999997,
+    "max": 15.687686
+  },
+  "all_sent_plans_converged": true
+}

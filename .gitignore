@@ -5,3 +5,18 @@
 /*.png
 /*.pdf
 *.pyc
+
+# Captured run telemetry and dense per-frame validation output
+analysis/**/*.csv
+analysis/**/*.jsonl
+analysis/**/*.log
+analysis/**/samples.json
+analysis/**/events.json
+analysis/**/follow-*.jpg
+analysis/**/before.jpg
+analysis/**/initial.jpg
+analysis/**/selection.csv
+analysis/**/windows.csv
+analysis/**/counters.csv
+analysis/**/config.toml
+analysis/**/ekf_sim_fire.yaml

@@ -29,7 +29,8 @@ struct AppConfig {
     AssociationConfig association;
     GimbalConfig gimbal;
     VisualStyle style;
-    bool show_xy_mpc = false;
+    bool reference_preview = false;
+    bool show_gimbal_mpc = true;
     bool show_xyz_mpc = false;
     bool single_window = true;
     int max_refresh_hz;

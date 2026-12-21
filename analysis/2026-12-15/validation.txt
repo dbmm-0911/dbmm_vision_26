@@ -1,0 +1,38 @@
+Current working tree build and CTest verification, 2026-12-15 (Asia/Shanghai).
+Commands: cmake --build build -j 4; ctest --test-dir build --output-on-failure
+Result: build succeeded; 6/6 tests passed.
+
+Start testing: Dec 15 18:21 CST
+Command: "/home/dbmm/code/EKF/build/gimbal_closed_loop_test"
+Kp=50/50 delay_ms=0 moving=0 settled_RMSE_deg=2.25869e-11 peak_deg=1.77092e-10
+Kp=12/10 delay_ms=0 moving=0 settled_RMSE_deg=0.0173137 peak_deg=0.0188936
+Kp=50/50 delay_ms=66.6667 moving=0 settled_RMSE_deg=1.34519e-10 peak_deg=9.31443e-10
+Kp=12/10 delay_ms=66.6667 moving=0 settled_RMSE_deg=0.0173709 peak_deg=0.0189565
+Kp=50/50 delay_ms=100 moving=0 settled_RMSE_deg=1.62187e-10 peak_deg=8.52455e-10
+Kp=12/10 delay_ms=100 moving=0 settled_RMSE_deg=0.0173999 peak_deg=0.0189879
+Kp=50/50 delay_ms=150 moving=0 settled_RMSE_deg=9.84323e-11 peak_deg=7.72011e-10
+Kp=12/10 delay_ms=150 moving=0 settled_RMSE_deg=0.0174433 peak_deg=0.0190352
+Kp=50/50 delay_ms=100 moving=1 settled_RMSE_deg=0.0677002 peak_deg=0.104006
+Test time =   1.86 sec
+Test Passed.
+Command: "/home/dbmm/code/EKF/build/gimbal_motion_demo" "--test"
+400 steps, 0 iteration limits, angular RMSE after acquisition: 1.51403 deg
+Test time =   3.69 sec
+Test Passed.
+Command: "/home/dbmm/code/EKF/build/gimbal_mpc_test"
+Test time =   1.26 sec
+Test Passed.
+Command: "/home/dbmm/code/EKF/build/gimbal_ipc_test"
+Test time =   0.00 sec
+Test Passed.
+Command: "/home/dbmm/code/EKF/build/xyz_motion_demo" "--test"
+400 steps, 0 iteration limits
+3D RMSE (m): measured=0.143963 filtered=0.0767283 platform=0.233566
+Test time =   1.64 sec
+Test Passed.
+Command: "/home/dbmm/code/EKF/build/xyz_mpc_test"
+Test time =   1.76 sec
+Test Passed.
+End testing: Dec 15 18:21 CST
+
+Independent source probe: glam 0.33.12, Quat::from_rotation_z(0.7).to_euler(EulerRot::ZYX) = (0.6999999, -0.0, 0.0).

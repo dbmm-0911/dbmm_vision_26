@@ -87,15 +87,26 @@ struct alignas(64) GimbalTripleBuffer {
 };
 static_assert(sizeof(GimbalTripleBuffer) == 192);
 
+struct alignas(64) RuntimeState {
+    std::uint64_t timestamp_ns;
+    std::uint8_t following,telemetry_version,capabilities,reserved;
+    float local_yaw,local_pitch,pitch_limit;
+    float parent_wxyz[4],mount_wxyz[4];
+    std::uint32_t shots,hits;
+};
+static_assert(sizeof(RuntimeState)==64);
+static_assert(offsetof(RuntimeState,parent_wxyz)==24);
 struct alignas(64) MetadataLayout {
     ShmHeader header;
     ImageTripleBuffer image;
     PoseTripleBuffer poses[5];
     GimbalTripleBuffer gimbal_cmd;
     std::uint8_t remaining[kMetadataSize - sizeof(ShmHeader) - sizeof(ImageTripleBuffer) -
-                           sizeof(PoseTripleBuffer) * 5 - sizeof(GimbalTripleBuffer)];
+                           sizeof(PoseTripleBuffer) * 5 - sizeof(GimbalTripleBuffer) - sizeof(RuntimeState)];
+    RuntimeState runtime;
 };
 static_assert(sizeof(MetadataLayout) == kMetadataSize);
+static_assert(offsetof(MetadataLayout,runtime)==3648);
 static_assert(offsetof(MetadataLayout, image) == 64);
 static_assert(offsetof(MetadataLayout, poses) == 256);
 

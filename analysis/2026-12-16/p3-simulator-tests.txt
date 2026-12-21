@@ -1,0 +1,23 @@
+warning: unused workspace dependency `memmap2`
+ --> Cargo.toml:9:1
+  |
+9 | memmap2 = { version = "0" }
+  | ^^^^^^^
+  |
+  = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `memmap2`
+warning: workspace (manifest) generated 1 warning
+   Compiling daedalus v0.1.0 (/home/dbmm/code/bevy_robomaster_simulator)
+    Finished `test` profile [optimized + debuginfo] target(s) in 1.41s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/main.rs (target/debug/build/daedalus/071b5e2669afae9d/out/daedalus-071b5e2669afae9d)
+
+running 4 tests
+test talos::capture::runtime_tests::simulator_fire_capability_requires_authorization_and_advancing_time ... ok
+test talos::ground_truth::tests::yaw_is_z_component_and_includes_parent_tilt ... ok
+test talos::recording::tests::corner_order_survives_body_rotation_and_tilt ... ok
+test talos::ground_truth::tests::samples_rotating_child_not_stationary_physics_parent_and_wraps_rate ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 79 filtered out; finished in 0.00s
+

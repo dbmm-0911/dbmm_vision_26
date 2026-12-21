@@ -1,0 +1,104 @@
+{
+  "simulator_pid": 48010,
+  "elapsed_s": 20.002112623000002,
+  "target": {
+    "rate_median": 7.424879550933838,
+    "xy_max_m": 3.5761644424628574e-05
+  },
+  "player": {
+    "rate_median": 7.424879550933838,
+    "xy_max_m": 0.0
+  },
+  "samples": 2193,
+  "start_counts": [
+    6053,
+    4705
+  ],
+  "final_counts": [
+    6117,
+    4769
+  ],
+  "shots": 64,
+  "hits": 64,
+  "hit_rate": 1.0,
+  "requests": 355,
+  "control_cycles": 9777,
+  "aligned": {
+    "count": 369,
+    "mean_ms": 15.124463647696476,
+    "median_ms": 8.008211,
+    "max_ms": 77.999552,
+    "total_ms": 5580.927086,
+    "observed_shots": 355
+  },
+  "settled": {
+    "count": 335,
+    "mean_ms": 15.90902995522388,
+    "median_ms": 8.302178,
+    "max_ms": 77.999552,
+    "total_ms": 5329.525035,
+    "observed_shots": 355
+  },
+  "reasons": {
+    "stale_observation": 7,
+    "not_aligned": 750,
+    "reference_transition": 25,
+    "unqualified_visual_observation": 418,
+    "no_control_solution": 32,
+    "unobserved_plate": 3414,
+    "outside_plate_envelope": 1556,
+    "ready": 355,
+    "cooldown": 2305,
+    "grazing_plate": 790,
+    "settling": 125
+  },
+  "status": {
+    "Tracking aim reference / actuator MPC": 9745,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.001808 dual=23.374821": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.013704 dual=15.413153": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.022452 dual=9.230731": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.009711 dual=2787593149816327892691964784081045188247552.000000": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.010814 dual=17825337512155.367188": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.003109 dual=1.624993": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.643761": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.001993 dual=128192611737021415424.000000": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=0.857083": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.004995": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.040407": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.312585": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000879 dual=21778071482940061661655974875633165533184.000000": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.008702": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.001700 dual=4842374178097801.000000": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.155367": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.002608 dual=910815606692718592.000000": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=0.952236": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.125016": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000581 dual=162259276829213363391578010288128.000000": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=0.905264": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.010902": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.003918 dual=20282409603651670423947251286016.000000": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=0.948736": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=0.871001": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=0.944480": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.003232 dual=3.079069": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.040537": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.206444": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.000000 dual=1.129119": 1,
+    "Stopped: Actuator QP infeasible/unconverged: axis=0 primal=0.001937 dual=1427247692705959881058285969449495136382746624.000000": 1,
+    "Stopped: solve result expired or invalidated": 1
+  },
+  "subscribed_after": 0,
+  "stop_read": true,
+  "continuous_selection_between_switches": {
+    "count": 9,
+    "mean_ms": 98.64643522222222,
+    "median_ms": 45.975875,
+    "max_ms": 212.000314,
+    "total_ms": 887.817917,
+    "observed_shots": 18
+  },
+  "tracking_status": {
+    "updated": 2080,
+    "predicted": 31
+  }
+}

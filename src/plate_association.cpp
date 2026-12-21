@@ -105,7 +105,6 @@ std::vector<PlateMatch> PlateAssociation::match(
 
         // 单板位置门限只使用位置雅可比的前三行。完整旋转留到联合检验中处理。
         const auto h = plate.jacobian.topRows<kPositionSize>();
-        const auto covariance = tracker.covariance_for(h, position_noise);
         for (std::size_t i = 0; i < n; ++i) {
             if (seed && seed->observation == i) {
                 continue;
@@ -115,6 +114,12 @@ std::vector<PlateMatch> PlateAssociation::match(
                 std::abs(wrap_angle(*observations[i].yaw - plate_azimuth)) > config_.yaw_gate) {
                 continue;
             }
+            auto noise = position_noise;
+            if (observations[i].position_covariance)
+                for (int r = 0; r < kPositionSize; ++r)
+                    for (int c = 0; c < kPositionSize; ++c)
+                        noise(r,c) = (*observations[i].position_covariance)(r,c);
+            const auto covariance = tracker.covariance_for(h, noise);
             const cv::Vec3d residual = observations[i].center - plate.center;
             const double distance = mahalanobis_squared(Eigen::Vector3d(residual.val), covariance);
             if (distance <= config_.chi_square_limits[0]) {

@@ -1,0 +1,31 @@
+{
+  "baseline_commit": "4fbac1f12d9ff0421a70b3148368d6b3a9a6ba48",
+  "branch": "experiment/stationary-zupt",
+  "seeds": [
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109
+  ],
+  "scenarios": [
+    "static_ideal",
+    "static_position",
+    "static_pose",
+    "static_two_plates",
+    "static_noisy",
+    "static_irregular",
+    "stop_move_stop",
+    "slow_translation",
+    "rotating_center_fixed"
+  ],
+  "synthetic": true,
+  "q_r_changed": false,
+  "release_delay_s": 0.45000000001000007,
+  "reentry_delay_s": 0.8233333333399999
+}

@@ -1,6 +1,7 @@
 #include "frame_recording.hpp"
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgcodecs.hpp>
+#include <cstdlib>
 #include <fstream>
 #include <source_location>
 #include <unistd.h>
@@ -16,6 +17,14 @@ int main() {
     const std::filesystem::path root(dir);
     try {
         std::ofstream(root/"config.yaml")<<"%YAML:1.0\n";
+        for (const char* bad : {"", "-1", "0", "2abc", " 2", "18446744073709551616"}) {
+            check(::setenv("EKF_RECORD_IMAGE_EVERY", bad, 1) == 0);
+            bool rejected = false;
+            try { ekf::FrameRecorder invalid(root,root/"config.yaml"); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            check(rejected);
+        }
+        check(::setenv("EKF_RECORD_IMAGE_EVERY", "1", 1) == 0);
         ekf::FrameRecorder recorder(root,root/"config.yaml");
         ekf::CameraFrame frame;
         frame.sequence=9007199254740993ULL;frame.timestamp_ns=1797328800123456789ULL;

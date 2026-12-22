@@ -25,6 +25,7 @@ struct Pid { double kp, ki, kd, limit; };
 
 void run_case(Pid yaw_pid, Pid pitch_pid, int delay_ticks, bool moving) {
     ekf::GimbalConfig config;
+    config.control_period_seconds = 2*dt; // One control update per 60 Hz camera frame.
     ekf::GimbalFollower follower(config);
     ekf::GimbalFeedback feedback(config);
     cv::Vec2d angle{0.1,0.05}, command=angle, previous{}, integral{};
@@ -59,7 +60,7 @@ void run_case(Pid yaw_pid, Pid pitch_pid, int delay_ticks, bool moving) {
             const double age=(k-pose.tick)*dt;
             if (auto plan=follower.update(std::llround(time*1e9),feedback.state(),reference,feedback.observer(age))) {
                 command=plan->command_angle;
-                const double elapsed=issued ? time-previous_time : config.mpc.dt;
+                const double elapsed=issued ? time-previous_time : config.control_period();
                 const auto rate=(command-previous_command)/elapsed;
                 for (int axis=0; axis<2; ++axis) {
                     if (std::abs(command[axis]-previous_command[axis]) > config.max_rate[axis]*elapsed+1e-8 ||

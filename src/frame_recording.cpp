@@ -1,5 +1,6 @@
 #include "thread_runtime.hpp"
 #include "frame_recording.hpp"
+#include <charconv>
 #include <cstdlib>
 #include <chrono>
 #include <iomanip>
@@ -60,7 +61,12 @@ std::string frame_key(std::uint64_t sequence,std::uint64_t ns) {
 FrameRecorder::FrameRecorder(const std::filesystem::path& root,const std::filesystem::path& config) {
     const auto* mode=std::getenv("EKF_RECORD_METADATA_ONLY");
     images_=!mode||std::string(mode)!="1";
-    if(const auto* every=std::getenv("EKF_RECORD_IMAGE_EVERY")){image_every_=std::stoull(every);if(!image_every_)throw std::invalid_argument("EKF_RECORD_IMAGE_EVERY must be positive");}
+    if (const char* every = std::getenv("EKF_RECORD_IMAGE_EVERY")) {
+        const auto end = every + std::char_traits<char>::length(every);
+        const auto [ptr, error] = std::from_chars(every, end, image_every_);
+        if (error != std::errc{} || ptr != end || !image_every_)
+            throw std::invalid_argument("EKF_RECORD_IMAGE_EVERY must be a positive integer");
+    }
     auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     directory_=root/("ekf-"+std::to_string(ns));
     std::filesystem::create_directories(root);

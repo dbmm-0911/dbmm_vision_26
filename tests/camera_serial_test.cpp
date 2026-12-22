@@ -80,6 +80,7 @@ struct Terminal {
 void run(const char* path) {
     Terminal port;
     auto config = ekf::load_config(path);
+    config.camera_input.width = config.camera_input.height = 1; // Mock SDK frame size
     config.camera_input.serial_device = ::ttyname(port.slave);
     {
         ekf::CameraFrameReader preview(config.camera_input, false);
@@ -122,12 +123,17 @@ void run(const char* path) {
     const auto first = port.read_command();
     const auto next = port.read_command();
     controller.stop();
+    const auto measured = controller.report().feedback.angle;
     check(dispatched.size() >= 2 && cv::norm(first - next) > 0.001, "MPC output did not change");
     const auto matches = [](cv::Vec2f wire, cv::Vec2d mpc) {
         return std::abs(wire[0] + mpc[1] * degrees) < 1e-5 && std::abs(wire[1] - mpc[0] * degrees) < 1e-5;
     };
     check(matches(first, dispatched[0]) && matches(next, dispatched[1]), "MPC order, sign or units");
-    check(cv::norm(first - cv::Vec2f(-10, 25)) < 1e-5, "first command disagrees with feedback");
+    check(matches(cv::Vec2f(-10, 25), measured), "controller feedback sign or units");
+    const double h = config.gimbal.control_period();
+    for (int axis = 0; axis < 2; ++axis)
+        check(std::abs(dispatched.front()[axis] - measured[axis]) <=
+              0.5 * config.gimbal.max_acceleration[axis] * h * h + 1e-9, "first command exceeds acceleration limit");
     check(!port.readable(20), "unexpected command after stop");
 
     // 暂停写入，验证解除跟随后不会重放旧指令，重新跟随时仍能发送。

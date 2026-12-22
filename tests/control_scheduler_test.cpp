@@ -153,7 +153,15 @@ int main(int argc,char**argv) {
     });
     now=now_ns();integrated.publish({filter,now,now,1,camera});
     wait_for([&]{return full_commands>=3;});
-    const auto report=integrated.report();integrated.stop();
+    const auto report=integrated.report();
+    integrated.clear("lost target");
+    for (int i=0; i<2; ++i) {
+        const auto cleared=integrated.report();
+        check(!cleared.plan && cleared.aim.empty() && !cleared.command_ns && !cleared.frame_ns);
+        check(cleared.status=="lost target");
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    integrated.stop();
     check(report.plan.has_value()&&report.plan->converged);
     check(report.aim.size()==std::size_t(full.mpc.horizon));
     check(report.aim.front().hit_ns>report.aim.front().launch_ns);

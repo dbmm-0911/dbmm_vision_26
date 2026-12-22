@@ -49,7 +49,9 @@ void ControlScheduler::publish(ControlInput input) {
     input_=std::move(input);
 }
 void ControlScheduler::clear(const std::string& reason) {
-    std::lock_guard lock(mutex_);input_.reset();++generation_;report_.status=reason;
+    std::lock_guard lock(mutex_);input_.reset();++generation_;
+    report_=ControlReport{};
+    report_.status=reason;
     wake_.notify_all();
 }
 ControlReport ControlScheduler::report()const {std::lock_guard lock(mutex_);return report_;}
@@ -78,6 +80,12 @@ void ControlScheduler::run(std::stop_token token) {
                 if(token.stop_requested())break;
                 generation=generation_;input=input_;
             }
+            // Called with mutex_ held. A concurrent clear owns the newer report.
+            auto invalidate_locked = [&] {
+                if (generation != generation_) return;
+                input_.reset();
+                generation = ++generation_;
+            };
             if(generation!=last_generation){halt();last_generation=generation;}
             const auto latest_feedback = read_feedback_ ? read_feedback_() : std::optional<CameraFrame>{};
             const auto tick=Clock::now();const auto tick_ns=steady_now();
@@ -107,7 +115,7 @@ void ControlScheduler::run(std::stop_token token) {
             }
             if(!valid) {
                 halt();result.status=clock_ok?"Stopped: stale or unavailable observation / pose":"Stopped: clock discontinuity";
-                if(!clock_ok){std::lock_guard lock(mutex_);input_.reset();++generation_;}
+                if(!clock_ok){std::lock_guard lock(mutex_);invalidate_locked();}
             } else {
                 try {
                     auto feedback_time = input->frame_ns;
@@ -188,7 +196,7 @@ void ControlScheduler::run(std::stop_token token) {
                     // Reject a result that expired or was invalidated while the solver was running.
                     std::lock_guard lock(mutex_);
                     const bool clock_stable=monotonic || bridge.observe(sent_clock,sent_time);
-                    if(!clock_stable){input_.reset();++generation_;}
+                    if(!clock_stable) invalidate_locked();
                     const bool still_valid=generation==generation_ && input_ &&
                         clock_stable && sent_time>=input->observation_ns &&
                         (sent_time-input->observation_ns)*1e-9<=config_.timeout_seconds &&
@@ -200,7 +208,7 @@ void ControlScheduler::run(std::stop_token token) {
                         const auto wire_time=unix_now();
                         const auto dispatch=monotonic ? dispatch_clock : wire_time;
                         const bool dispatch_clock_ok=monotonic || bridge.observe(dispatch_clock,dispatch);
-                        if(!dispatch_clock_ok){input_.reset();++generation_;}
+                        if(!dispatch_clock_ok) invalidate_locked();
                         if(!dispatch_clock_ok||token.stop_requested()||dispatch<input->frame_ns||dispatch<input->observation_ns||
                            (dispatch-input->frame_ns)*1e-9>config_.timeout_seconds||(dispatch-input->observation_ns)*1e-9>config_.timeout_seconds)
                             throw std::invalid_argument("Control result expired before dispatch");
@@ -240,7 +248,12 @@ void ControlScheduler::run(std::stop_token token) {
                 <<(result.plan?result.plan->iterations:0)<<','<<(result.plan?result.plan->converged:false)<<','
                 <<(result.motion ? (tick_ns-(result.motion->synchronized_ns ? result.motion->synchronized_ns : result.motion->received_ns))*1e-6 : 0)<<','
                 <<std::chrono::duration<double,std::milli>(finished-tick).count()<<','<<result.status<<'\n';
-            {std::lock_guard lock(mutex_);report_=std::move(result);}
+            {
+                std::lock_guard lock(mutex_);
+                // Ignore in-flight work after clear and retain the reason while idle.
+                if (generation == generation_ && (input || !clock_ok))
+                    report_=std::move(result);
+            }
         }
         halt();
     }catch(const std::exception& e) {

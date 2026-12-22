@@ -1,6 +1,8 @@
+#include "thread_runtime.hpp"
 #include "control_scheduler.hpp"
 #include "actuator_mpc.hpp"
 #include <cmath>
+#include <opencv2/core/quaternion.hpp>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -31,8 +33,8 @@ std::uint64_t ClockBridge::unixAt(std::uint64_t steady) const {
         throw std::invalid_argument("Invalid steady/Unix clock mapping");
     return unix_+(steady-steady_);
 }
-ControlScheduler::ControlScheduler(GimbalConfig config,Send send)
-    :config_(config),send_(std::move(send)) {
+ControlScheduler::ControlScheduler(GimbalConfig config,Send send,ReadFeedback read_feedback)
+    :config_(config),send_(std::move(send)),read_feedback_(std::move(read_feedback)) {
     if(!send_) throw std::invalid_argument("Missing control transport");
     GimbalMpc validate(config_);
     AimReferenceGenerator validate_aim(config_.aim);
@@ -52,6 +54,7 @@ void ControlScheduler::clear(const std::string& reason) {
 }
 ControlReport ControlScheduler::report()const {std::lock_guard lock(mutex_);return report_;}
 void ControlScheduler::run(std::stop_token token) {
+    imca::configure_thread("CONTROL");
     GimbalFollower follower(config_);GimbalFeedback feedback(config_);ClockBridge bridge;
     AimReferenceGenerator aiming(config_.aim);
     double previous_solve_ms=0;
@@ -65,7 +68,7 @@ void ControlScheduler::run(std::stop_token token) {
     auto halt=[&] {if(active){send_(unix_now(),{},-1);active=false;}reset();};
     try {
     if(const char* path=std::getenv("EKF_CONTROL_CSV");path&&*path){csv.open(path);if(!csv)throw std::runtime_error("Cannot open EKF_CONTROL_CSV");}
-    if(csv)csv<<"tick_ns,frame_ns,observation_ns,command_ns,sent_ns,frame_age_s,observation_age_s,interval_s,lateness_s,skipped_ticks,solve_ms,reference_ms,control_unix_ns,reference_start_ns,primal_residual,dual_residual,slot,hit_ns,flight_seconds,ballistic_residual_m,muzzle_assumed_camera,actuator_model,command_yaw_rad,command_pitch_rad,feedback_yaw_rad,feedback_pitch_rad,reference_yaw_rad,reference_pitch_rad,iterations,converged,status\n"<<std::setprecision(12);
+    if(csv)csv<<"tick_ns,frame_ns,observation_ns,command_ns,sent_ns,frame_age_s,observation_age_s,interval_s,lateness_s,skipped_ticks,solve_ms,reference_ms,control_unix_ns,reference_start_ns,primal_residual,dual_residual,slot,hit_ns,flight_seconds,ballistic_residual_m,muzzle_assumed_camera,actuator_model,command_yaw_rad,command_pitch_rad,feedback_yaw_rad,feedback_pitch_rad,reference_yaw_rad,reference_pitch_rad,iterations,converged,feedback_age_ms,control_total_ms,status\n"<<std::setprecision(12);
         send_(unix_now(),{},-1);
         while(!token.stop_requested()) {
             std::optional<ControlInput> input;std::uint64_t generation;
@@ -76,6 +79,7 @@ void ControlScheduler::run(std::stop_token token) {
                 generation=generation_;input=input_;
             }
             if(generation!=last_generation){halt();last_generation=generation;}
+            const auto latest_feedback = read_feedback_ ? read_feedback_() : std::optional<CameraFrame>{};
             const auto tick=Clock::now();const auto tick_ns=steady_now();
             ControlReport result;
             result.tick_interval=previous_tick?(tick_ns-previous_tick)*1e-9:0;previous_tick=tick_ns;
@@ -106,13 +110,26 @@ void ControlScheduler::run(std::stop_token token) {
                 if(!clock_ok){std::lock_guard lock(mutex_);input_.reset();++generation_;}
             } else {
                 try {
-                    if(feedback_ns!=input->frame_ns) {
-                        if(!feedback.record(input->frame_ns,input->camera.feedback_rotation(),input->camera.origin,input->camera.pivot_origin,input->camera.motion))
-                            throw std::invalid_argument("invalid synchronized feedback");
-                        feedback_ns=input->frame_ns;
+                    auto feedback_time = input->frame_ns;
+                    auto camera = input->camera;
+                    if (read_feedback_) {
+                        const auto& latest = latest_feedback;
+                        if (!latest || !latest->gimbal_pose || !latest->motion)
+                            throw std::invalid_argument("latest IMU unavailable");
+                        const auto& q = latest->gimbal_pose->orientation_wxyz;
+                        camera.gimbal_rotation = cv::Quatd(q[0],q[1],q[2],q[3]).normalize().toRotMat3x3(cv::QUAT_ASSUME_UNIT) * kOpticalToForwardLeftUp;
+                        camera.motion = latest->motion;
+                        const auto stamp = camera.motion->synchronized_ns ? camera.motion->synchronized_ns : camera.motion->received_ns;
+                        if (stamp > tick_ns) throw std::invalid_argument("future IMU");
+                        feedback_time = now - (tick_ns - stamp);
                     }
-                    result.motion = input->camera.motion;
-                    double feedback_age = result.frame_age;
+                    if(feedback_ns!=feedback_time) {
+                        if(!feedback.record(feedback_time,camera.feedback_rotation(),camera.origin,camera.pivot_origin,camera.motion))
+                            throw std::invalid_argument("invalid synchronized feedback");
+                        feedback_ns=feedback_time;
+                    }
+                    result.motion = camera.motion;
+                    double feedback_age = (now-feedback_time)*1e-9;
                     if (result.motion && result.motion->received_ns) {
                         const auto sample_ns = result.motion->synchronized_ns ? result.motion->synchronized_ns : result.motion->received_ns;
                         if (sample_ns > tick_ns)
@@ -121,7 +138,7 @@ void ControlScheduler::run(std::stop_token token) {
                     }
                     result.feedback=feedback.state(feedback_age);
 
-                    auto observer=feedback.observer(result.frame_age);
+                    auto observer=feedback.observer(feedback_age);
                     result.muzzle_assumed_camera=!input->camera.muzzle_origin.has_value();
                     observer.position=input->camera.muzzle_origin.value_or(input->camera.origin)+observer.velocity*result.frame_age;
                     const double lead=config_.actuator.enabled?0:config_.command_delay_seconds;
@@ -220,7 +237,9 @@ void ControlScheduler::run(std::stop_token token) {
                 <<(result.plan?result.plan->command_angle[0]:0)<<','<<(result.plan?result.plan->command_angle[1]:0)<<','
                 <<result.feedback.angle[0]<<','<<result.feedback.angle[1]<<','
                 <<(result.aim.empty()?0:result.aim.front().reference.angle[0])<<','<<(result.aim.empty()?0:result.aim.front().reference.angle[1])<<','
-                <<(result.plan?result.plan->iterations:0)<<','<<(result.plan?result.plan->converged:false)<<','<<result.status<<'\n';
+                <<(result.plan?result.plan->iterations:0)<<','<<(result.plan?result.plan->converged:false)<<','
+                <<(result.motion ? (tick_ns-(result.motion->synchronized_ns ? result.motion->synchronized_ns : result.motion->received_ns))*1e-6 : 0)<<','
+                <<std::chrono::duration<double,std::milli>(finished-tick).count()<<','<<result.status<<'\n';
             {std::lock_guard lock(mutex_);report_=std::move(result);}
         }
         halt();

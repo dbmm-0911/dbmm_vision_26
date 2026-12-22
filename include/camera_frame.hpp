@@ -44,6 +44,7 @@ struct CameraFrame {
     std::chrono::steady_clock::time_point processing_started;
     std::chrono::steady_clock::time_point color_convert_started;
     double color_convert_ms = 0.0;
+    double capture_wait_ms = 0.0;
     std::uint64_t sequence = 0;
     // Unix 纳秒时间戳，对应主机相机取图时间。
     std::uint64_t timestamp_ns = 0;

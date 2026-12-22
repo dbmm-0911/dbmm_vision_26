@@ -1,3 +1,4 @@
+#include "thread_runtime.hpp"
 #include "frame_recording.hpp"
 #include <cstdlib>
 #include <chrono>
@@ -173,3 +174,66 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
     if (!index_) throw std::runtime_error("Cannot commit recording index");
 }
 }  // namespace ekf
+
+namespace ekf {
+AsyncFrameRecorder::AsyncFrameRecorder(const std::filesystem::path& root,const std::filesystem::path& config)
+    : recorder_(root,config), worker_([this] {
+    imca::configure_thread("RECORDING");
+        try {
+            for (;;) {
+                std::function<void()> item;
+                {
+                    std::unique_lock lock(mutex_);
+                    changed_.wait(lock,[&]{return closing_ || !queue_.empty();});
+                    if (queue_.empty()) return;
+                    item=std::move(queue_.front()); queue_.pop_front();
+                }
+                item();
+            }
+        } catch (...) {
+            std::lock_guard lock(mutex_); error_=std::current_exception();
+        }
+    }) {}
+AsyncFrameRecorder::~AsyncFrameRecorder() { try { finish(); } catch (...) {} }
+void AsyncFrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& record) {
+    CameraFrame copy=frame;
+    copy.bgr=frame.bgr.clone();
+    enqueue([this,copy=std::move(copy),record] { recorder_.write(copy,record); });
+}
+void AsyncFrameRecorder::enqueue(std::function<void()> job) {
+    {
+        std::lock_guard lock(mutex_);
+        if (error_) std::rethrow_exception(error_);
+        if (closing_) throw std::runtime_error("Recording already closed");
+        if (queue_.size()==8) { queue_.pop_front(); ++dropped_; }
+        queue_.push_back(std::move(job));
+    }
+    changed_.notify_one();
+}
+void AsyncFrameRecorder::preview_csv(std::string text) {
+    enqueue([this,text=std::move(text)] {
+        if (!preview_.is_open()) {
+            preview_.open(directory()/"preview.csv");
+            if (!preview_) throw std::runtime_error("Cannot open preview.csv");
+            preview_ << "frame_ns,display_ns,solve_ms,index,launch_ns,slot,yaw_rad,pitch_rad,flight_s,residual_m,stationary_spin,center_displacement_m,mpc_yaw_rad,mpc_pitch_rad,mpc_yaw_rate,mpc_pitch_rate,mpc_ms,mpc_converged\n";
+        }
+        preview_ << text;
+        preview_.flush();
+        if (!preview_) throw std::runtime_error("Cannot write preview.csv");
+    });
+}
+void AsyncFrameRecorder::screenshot(std::string filename,const cv::Mat& image) {
+    enqueue([this,filename=std::move(filename),image=image.clone()] {
+        if (!cv::imwrite((directory()/filename).string(),image))
+            throw std::runtime_error("Cannot write screenshot");
+    });
+}
+void AsyncFrameRecorder::finish() {
+    std::lock_guard finish_lock(finish_mutex_);
+    { std::lock_guard lock(mutex_); closing_=true; }
+    changed_.notify_one();
+    if (worker_.joinable()) worker_.join();
+    std::lock_guard lock(mutex_);
+    if (error_) std::rethrow_exception(error_);
+}
+} // namespace ekf

@@ -38,6 +38,31 @@ int main() {
         check(cv::norm(image,frame.bgr,cv::NORM_INF)==0);
         bool rejected=false;try{recorder.write(frame,record);}catch(const std::exception&){rejected=true;}
         check(rejected);
+        {
+            ekf::AsyncFrameRecorder async(root/"async", root/"config.yaml");
+            const auto original=frame.bgr.clone();
+            async.write(frame,record);
+            frame.bgr.setTo(cv::Scalar::all(0));
+            async.preview_csv("1,2,3\n");
+            async.screenshot("test.jpg",original);
+            async.finish();
+            async.finish();
+            check(std::filesystem::exists(async.directory()/"preview.csv"));
+            check(std::filesystem::exists(async.directory()/"test.jpg"));
+            bool closed=false;
+            try { async.preview_csv("late"); } catch (const std::exception&) { closed=true; }
+            check(closed);
+            const auto saved=cv::imread((async.directory()/"frames"/(stem+".png")).string());
+            check(cv::norm(saved,original,cv::NORM_INF)==0);
+            frame.bgr=original;
+        }
+        {
+            ekf::AsyncFrameRecorder failing(root/"async-error",root/"config.yaml");
+            failing.screenshot("missing/screenshot.jpg",frame.bgr);
+            bool propagated=false;
+            try { failing.finish(); } catch (const std::exception&) { propagated=true; }
+            check(propagated);
+        }
         ekf::PnPConfig config{{1000,0,720,0,1000,540,0,0,1},{0,0,0,0,0},.135,.055,.25,5,16};
         const std::array<cv::Point3f,4> points{{{-.0629f,-.0298f,0},{-.0629f,.0298f,0},{.0629f,.0298f,0},{.0629f,-.0298f,0}}};
         std::vector<cv::Point2f> projected;const cv::Vec3d expected_rotation(.1,.3,-.2),expected_position(.2,.1,4);

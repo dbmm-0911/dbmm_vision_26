@@ -54,8 +54,10 @@ bool CameraFrameReader::try_get_frame(CameraFrame& frame) {
     using Clock = std::chrono::steady_clock;
     tSdkFrameHead info{};
     BYTE* raw = nullptr;
+    const auto acquisition_started = Clock::now();
     if (CameraGetImageBuffer(camera_, &info, &raw, 100) != CAMERA_STATUS_SUCCESS) return false;
     frame.processing_started = Clock::now();
+    frame.capture_wait_ms = std::chrono::duration<double,std::milli>(frame.processing_started-acquisition_started).count();
     frame.timestamp_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
     frame.sequence = ++sequence_;
@@ -92,6 +94,17 @@ bool CameraFrameReader::try_get_frame(CameraFrame& frame) {
         frame.axis_origin = CameraPose{frame.sequence, frame.timestamp_ns, {}, {1.0, 0.0, 0.0, 0.0}};
     }
     return true;
+}
+
+std::optional<CameraFrame> CameraFrameReader::latest_feedback() const {
+    const auto pose = imu_->pose_at(std::chrono::steady_clock::now(), config_.serial_max_age);
+    if (!pose) return std::nullopt;
+    CameraFrame frame;
+    frame.gimbal_pose = CameraPose{0, 0, {}, pose->orientation_wxyz()};
+    frame.motion = GimbalMotion{{pose->jsd_pitch, pose->jsd_yaw, pose->jsd_roll},
+        {pose->a_pitch, pose->a_yaw, pose->a_roll}, pose->timestamp,
+        pose->received_ns, pose->synchronized_ns};
+    return frame;
 }
 
 bool CameraFrameReader::wait_for_frame(CameraFrame& frame, std::chrono::milliseconds timeout) {

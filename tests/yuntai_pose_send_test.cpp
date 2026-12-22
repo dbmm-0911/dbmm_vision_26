@@ -69,6 +69,7 @@ void wire_format() {
 
     io::send_pose pose{.olj_pitch = 1.0f, .olj_yaw = -2.5f};
     check(sender.send(pose), "enqueue");
+    check(sender.flush(500), "first frame flush");
     // 第二帧紧跟第一帧，载荷包含流控字符和换行符。
     check(sender.send({.olj_yaw = std::bit_cast<float>(0x3f130a11u)}), "enqueue second frame");
     pose.olj_yaw = std::numeric_limits<float>::infinity();
@@ -96,8 +97,8 @@ void backlog() {
     check(sender.dropped_frames() == 97, "unexpected overflow count");
     check(::tcflow(port.slave, TCOON) == 0, "resume output");
     check(sender.flush(500), "resume flush");
-    for (float yaw : {98.0f, 99.0f, 100.0f})
-        check(port.receive_yaw() == yaw, "ring order or overwrite");
+    check(port.receive_yaw() == 100.0f, "latest command not selected");
+    check(sender.dropped_frames() == 99, "coalesced count");
     check(sender.send({.olj_yaw = 101}) && sender.flush(-1), "reuse empty queue");
     check(port.receive_yaw() == 101, "missing last frame");
 }

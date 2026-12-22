@@ -46,7 +46,8 @@ private:
 class ControlScheduler {
 public:
     using Send=std::function<void(std::uint64_t,cv::Vec2d,double)>;
-    ControlScheduler(GimbalConfig config,Send send);
+    using ReadFeedback=std::function<std::optional<CameraFrame>()>;
+    ControlScheduler(GimbalConfig config,Send send,ReadFeedback read_feedback = {});
     ~ControlScheduler();
     void publish(ControlInput input);
     void clear(const std::string& reason);
@@ -56,6 +57,7 @@ private:
     void run(std::stop_token token);
     GimbalConfig config_;
     Send send_;
+    ReadFeedback read_feedback_;
     mutable std::mutex mutex_;
     std::condition_variable_any wake_;
     std::optional<ControlInput> input_;

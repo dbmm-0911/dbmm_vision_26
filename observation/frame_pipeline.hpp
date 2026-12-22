@@ -3,8 +3,11 @@
 #include "armor_pose_detector.hpp"
 #include "camera_frame_reader.hpp"
 #include "frame_time.hpp"
+#include "thread_runtime.hpp"
 
 #include <condition_variable>
+#include <cstdlib>
+#include <string_view>
 #include <exception>
 #include <mutex>
 #include <optional>
@@ -74,6 +77,7 @@ public:
 private:
     void run(std::stop_token stop, ekf::CameraFrameReader& reader,
              const ekf::ArmorPoseDetector& detector, std::chrono::milliseconds poll_interval) {
+        imca::configure_thread("CAPTURE");
         try {
             PreparedFrame next;
             while (!stop.stop_requested()) {
@@ -152,6 +156,7 @@ private:
     void run(std::stop_token stop, ekf::CameraFrameReader& reader,
              ekf::ArmorPoseDetector& detector, std::chrono::milliseconds poll_interval,
              Clock::duration inference_interval) {
+        imca::configure_thread("INFERENCE");
         try {
             const auto warmup_started = Clock::now();
             detector.warm_up();
@@ -161,7 +166,10 @@ private:
             }
             changed_.notify_one();
 
-            FramePrefetch prefetch(reader, detector, poll_interval);
+            std::optional<FramePrefetch> prefetch;
+            const auto* inline_capture = std::getenv("EKF_INLINE_CAPTURE");
+            if (!inline_capture || std::string_view(inline_capture)!="1")
+                prefetch.emplace(reader, detector, poll_interval);
             PreparedFrame next;
             auto next_inference = Clock::now();
             while (!stop.stop_requested()) {
@@ -170,17 +178,19 @@ private:
                     changed_.wait_until(lock, stop, next_inference, [] { return false; });
                 }
                 // 等到允许启动推理时再取出最新帧，节流期间预取线程继续更新待处理槽。
-                if (!prefetch.take(next, stop)) {
-                    return;
+                if (prefetch) {
+                    if (!prefetch->take(next, stop)) return;
+                } else {
+                    if (stop.stop_requested()) return;
+                    if (!reader.wait_for_frame(next.source, std::chrono::milliseconds(100))) continue;
+                    next.prepare(detector);
                 }
                 next_inference = Clock::now() + inference_interval;
                 next.infer(detector);
                 {
                     std::unique_lock lock(mutex_);
-                    // 结果槽已满时等待主线程取走，已经完成推理的结果不会被覆盖。
-                    if (!changed_.wait(lock, stop, [&] { return !ready_; }) || stop.stop_requested()) {
-                        return;
-                    }
+                    // 消费方落后时覆盖旧结果，推理不等待显示。
+                    if (stop.stop_requested()) return;
                     std::swap(next, result_);
                     ready_ = true;
                 }

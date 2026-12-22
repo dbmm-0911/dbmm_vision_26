@@ -104,3 +104,16 @@ done
 ```
 
 `smooth` 模拟横向往复，`step` 每 500 ms 在 ±1.35 rad 间切换。CSV 中 `sent_ns - control_unix_ns` 是进入调度后到模拟发送完成的时间，另加 `lateness_s` 可计入唤醒延迟。`skipped_ticks` 为累计跳过周期数。
+
+无窗口运行：`./build/imca_vision [config.yaml] --headless`。此模式不创建窗口，使用 SIGINT/SIGTERM 退出。
+PnP/EKF 在独立工作线程运行，GUI 主线程消费最新渲染图像；显示限频仍由 `max_refresh_hz` 控制。
+设置 `EKF_RECORD_DIR` 开启异步逐帧录像，最多缓存 8 帧，过载时丢弃最旧待录帧，正常退出时排空队列。
+
+第三阶段调优开关（默认沿用系统调度）：
+- `EKF_CONTROL_CPU=2` 将控制线程绑定到指定逻辑 CPU；同样支持 `TRACKING`、`INFERENCE`、`CAPTURE`、`RECORDING` 角色。
+- `EKF_CONTROL_FIFO_PRIORITY=20` 显式请求 FIFO 实时优先级；需要系统授予相应权限，失败会打印原因并继续运行。
+- `EKF_INLINE_CAPTURE=1` 将相机读取和预处理并入推理线程，用于与默认预取线程进行 A/B 对比。
+- `EKF_TIMING_CSV=/tmp/timing.csv` 中的 `capture_wait` 单独统计 SDK 等待时间。结合 inference、pipeline_queue 和 capture_to_tracking 的 p95 决定采集线程模式。
+CUDA 后端已复用 pinned host/device 缓冲和非阻塞 stream；继续保留完成同步，确保 CPU 解码读取到完整结果。
+
+预览 CSV 和周期截图也由异步录像线程写入。队列统一最多保留 8 个任务，过载时丢弃最旧待执行任务；截图持有独立图像副本。正常关闭等待已保留任务写完，写盘错误在后续入队或显式 finish 时报告。

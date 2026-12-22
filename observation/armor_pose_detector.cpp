@@ -315,11 +315,11 @@ void ArmorPoseDetector::make_letterbox(const cv::Mat& source, PreparedInput& inp
     const int pad_x = (config_.input_size.width - resized_width) / 2;
     const int pad_y = (config_.input_size.height - resized_height) / 2;
 
-    cv::resize(source, input.resized_, cv::Size(resized_width, resized_height));
-    cv::copyMakeBorder(input.resized_, input.letterboxed_,
-                       pad_y, config_.input_size.height - resized_height - pad_y,
-                       pad_x, config_.input_size.width - resized_width - pad_x,
-                       cv::BORDER_CONSTANT, cv::Scalar::all(config_.padding_value));
+    // 复用最终输入缓冲，直接缩放到中心 ROI，省去中间图像及边框复制。
+    input.letterboxed_.create(config_.input_size, source.type());
+    input.letterboxed_.setTo(cv::Scalar::all(config_.padding_value));
+    auto destination = input.letterboxed_(cv::Rect(pad_x, pad_y, resized_width, resized_height));
+    cv::resize(source, destination, destination.size());
     input.scale_ = scale;
     input.pad_x_ = pad_x;
     input.pad_y_ = pad_y;

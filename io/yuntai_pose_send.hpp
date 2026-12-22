@@ -39,7 +39,7 @@ public:
     YuntaiPoseSender(const YuntaiPoseSender&) = delete;
     YuntaiPoseSender& operator=(const YuntaiPoseSender&) = delete;
 
-    // 只入队，不等待串口。队满覆盖最旧的待发帧。角度非有限或已检测到断线时返回 false。
+    // 只入队，不等待串口。队满覆盖最旧的待发帧，可写时合并为最新指令。角度非有限或已检测到断线时返回 false。
     [[nodiscard]] bool send(const send_pose& pose);
     // 停止跟随时取消等待发送的指令，正在写的帧仍需写完。
     void discard_pending();

@@ -1,3 +1,4 @@
+#include "thread_runtime.hpp"
 // 模块：程序入口与逐帧处理。将相机取帧、检测、三维观测、跟踪和显示串成一条流水线。
 #include <array>
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -29,10 +31,12 @@
 #include "control_scheduler.hpp"
 #include "frame_pipeline.hpp"
 #include "timing_window.hpp"
+#include "gui_dispatch.hpp"
 
 namespace {
 
-volatile std::sig_atomic_t stop_requested = 0;
+static_assert(std::atomic<bool>::is_always_lock_free);
+std::atomic<bool> stop_requested{false};
 void stop_signal(int) { stop_requested = 1; }
 
 std::uint64_t unix_now_ns() {
@@ -40,25 +44,26 @@ std::uint64_t unix_now_ns() {
         std::chrono::system_clock::now().time_since_epoch()).count());
 }
 
-void show(const std::string& window, cv::Mat image, const ekf::VisualStyle& style,
+void show(GuiDispatch& gui, const std::string& window, cv::Mat image, const ekf::VisualStyle& style,
           const std::string& status, const cv::Mat& suffix = {}) {
     ekf::draw_status(image, status, style, suffix);
-    cv::imshow(window, image);
+    gui.imshow(window, image);
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int run_tracking(int argc, char** argv, GuiDispatch& gui) {
+    imca::configure_thread("TRACKING");
     using namespace imca;
     const auto application_started = Clock::now();
     if (argc > 2) {
-        std::cerr << "Usage: " << argv[0] << " [config.yaml]\n";
+        std::cerr << "Usage: " << argv[0] << " [config.yaml] [--headless]\n";
         return 1;
     }
     try {
         const auto config_path = argc == 2 ? argv[1] : IMCA_DEFAULT_CONFIG_PATH;
         const auto config = ekf::load_config(config_path);
-        std::optional<ekf::FrameRecorder> recorder;
+        std::optional<ekf::AsyncFrameRecorder> recorder;
         if (const auto* path=std::getenv("EKF_RECORD_DIR");path && *path) {
             recorder.emplace(path, config_path);
             std::cout << "Vision recording: " << recorder->directory() << '\n';
@@ -96,7 +101,7 @@ int main(int argc, char** argv) {
         if (config.gimbal.enabled) gimbal.emplace(config.gimbal,
             [&reader](std::uint64_t ns,cv::Vec2d angle,double distance) {
                 reader.command_gimbal(ns,angle,distance);
-            });
+            }, [&reader] { return reader.latest_feedback(); });
         ekf::ControlReport control;
         const auto stop_gimbal = [&](const std::string& reason) {
             if (gimbal) gimbal->clear(reason);
@@ -126,14 +131,7 @@ int main(int argc, char** argv) {
             preview_mpc.emplace(options);
         }
         std::string preview_status = "Waiting for frames";
-        std::ofstream preview_csv;
         unsigned preview_frames = 0;
-        if (config.reference_preview && recorder) {
-            preview_csv.open(recorder->directory() / "preview.csv");
-            if (!preview_csv) throw std::runtime_error("Cannot open preview.csv");
-            preview_csv << "frame_ns,display_ns,solve_ms,index,launch_ns,slot,yaw_rad,pitch_rad,flight_s,residual_m,stationary_spin,center_displacement_m,mpc_yaw_rad,mpc_pitch_rad,mpc_yaw_rate,mpc_pitch_rate,mpc_ms,mpc_converged\n"
-                        << std::setprecision(12);
-        }
         const auto clear_preview = [&](const char* reason) {
             preview = {};
             preview_generator.reset();
@@ -157,12 +155,12 @@ int main(int argc, char** argv) {
             cv::hconcat(camera_view, panel, combined);
             return combined;
         };
-        cv::namedWindow(config.model_window, cv::WINDOW_NORMAL);
-        cv::resizeWindow(config.model_window, model_size.width, model_size.height);
+        gui.namedWindow(config.model_window, cv::WINDOW_NORMAL);
+        gui.resizeWindow(config.model_window, model_size.width, model_size.height);
         if (!config.single_window) {
-            cv::namedWindow(config.detection_window, cv::WINDOW_NORMAL);
-            cv::namedWindow(config.blank_model_window, cv::WINDOW_NORMAL);
-            cv::resizeWindow(config.blank_model_window, config.style.model_window_size.width,
+            gui.namedWindow(config.detection_window, cv::WINDOW_NORMAL);
+            gui.namedWindow(config.blank_model_window, cv::WINDOW_NORMAL);
+            gui.resizeWindow(config.blank_model_window, config.style.model_window_size.width,
                              config.style.model_window_size.height);
         }
         const cv::Mat idle_camera(config.camera_input.height, config.camera_input.width,
@@ -175,14 +173,14 @@ int main(int argc, char** argv) {
             clear_preview("Waiting for frames");
             const std::string status = "FPS: 0.0  Waiting for frames";
             if (!config.single_window) {
-                show(config.detection_window, idle_camera.clone(), config.style, status);
-                show(config.blank_model_window, idle_camera.clone(), config.style, status, not_tracking);
+                show(gui, config.detection_window, idle_camera.clone(), config.style, status);
+                show(gui, config.blank_model_window, idle_camera.clone(), config.style, status, not_tracking);
             }
             auto idle_view = idle_camera.clone();
             ekf::draw_status(idle_view, status, config.style, not_tracking);
-            cv::imshow(config.model_window, model_view(idle_view));
+            gui.imshow(config.model_window, model_view(idle_view));
         };
-        show_idle();
+        if (gui.enabled()) show_idle();
 
         auto next_status = Clock::now() + config.status_interval;
         auto fps_start = Clock::now();
@@ -209,7 +207,7 @@ int main(int argc, char** argv) {
                 if (!idle && (now - last_frame_processed >= config.fps_interval ||
                     (config.reference_preview && Seconds(now-last_frame_processed).count() >= config.gimbal.timeout_seconds))) {
                     if (xyz_preview) xyz_preview->reset();
-                    show_idle();
+                    if (gui.enabled()) show_idle();
                     idle = true;
                     fps_start = now;
                     fps = 0.0;
@@ -219,7 +217,7 @@ int main(int argc, char** argv) {
                     std::cout << "Waiting for camera frames.\n";
                     next_status = now + config.status_interval;
                 }
-                key = cv::waitKey(config.key_poll_ms);
+                key = gui.waitKey(config.key_poll_ms);
                 continue;
             }
             // Use a local monotonic timeline for follow mode. A wall-clock step can
@@ -232,7 +230,7 @@ int main(int argc, char** argv) {
                                                             steady, config.gimbal.timeout_seconds);
                 if (!capture) {
                     // The scheduler independently expires the last good input at 200 ms.
-                    key=cv::waitKey(config.key_poll_ms);
+                    key=gui.waitKey(config.key_poll_ms);
                     continue;
                 }
                 frame_time = *capture;
@@ -247,7 +245,7 @@ int main(int argc, char** argv) {
             if (previous_sequence && (*previous_sequence >= frame.sequence ||
                                       previous_timestamp_ns >= frame_time)) {
                 std::cerr << "Skipping non-increasing camera frame " << frame.sequence << '\n';
-                key = cv::waitKey(config.key_poll_ms);
+                key = gui.waitKey(config.key_poll_ms);
                 continue;
             }
 
@@ -349,7 +347,7 @@ int main(int argc, char** argv) {
             timing_sample[CaptureToTracking] = capture_to_tracking;
             timing_sample[CaptureToRead] = capture_to_tracking - timing_sample[PreRenderTotal];
 
-            const bool refresh = pre_render_finished >= next_refresh;
+            const bool refresh = gui.enabled() && pre_render_finished >= next_refresh;
             // 控制线程独立运行。只有显示和录像需要复制整条规划轨迹。
             if (gimbal && (refresh || recorder)) control = gimbal->report();
             if (recorder) {
@@ -478,17 +476,18 @@ int main(int argc, char** argv) {
                 const auto rendered = Clock::now();
                 timing_sample[Rendering] = milliseconds(stage_started, rendered);
                 if (!config.single_window) {
-                    cv::imshow(config.detection_window, bgr);
+                    gui.imshow(config.detection_window, bgr);
                 }
-                cv::imshow(config.model_window, combined_view);
+                gui.imshow(config.model_window, combined_view);
                 if (!config.single_window) {
-                    cv::imshow(config.blank_model_window, blank);
+                    gui.imshow(config.blank_model_window, blank);
                 }
                 timing_sample[Display] = milliseconds(rendered);
                 if (gimbal && recorder && ++preview_frames % 150 == 0)
-                    cv::imwrite((recorder->directory() / ("follow-" + std::to_string(frame.timestamp_ns)
-                                + ".jpg")).string(), combined_view);
-                if (preview_csv.is_open()) {
+                    recorder->screenshot("follow-" + std::to_string(frame.timestamp_ns) + ".jpg", combined_view);
+                if (config.reference_preview && recorder) {
+                    std::ostringstream preview_csv;
+                    preview_csv << std::setprecision(12);
                     const auto displayed = unix_now_ns();
                     for (int i=0; i<=ekf::AimPreview::intervals; ++i) {
                         const auto& point = preview.points[i];
@@ -508,14 +507,14 @@ int main(int argc, char** argv) {
                         } else preview_csv << ",,,,,,";
                         preview_csv << '\n';
                     }
+                    recorder->preview_csv(preview_csv.str());
                     if (++preview_frames % 150 == 0)
-                        cv::imwrite((recorder->directory() / ("preview-" + std::to_string(frame.timestamp_ns)
-                                     + ".jpg")).string(), combined_view);
+                        recorder->screenshot("preview-" + std::to_string(frame.timestamp_ns) + ".jpg", combined_view);
                 }
             }
             const auto frame_finished = Clock::now();
             timing_sample[FrameTotal] = milliseconds(frame.processing_started, frame_finished);
-            key = cv::waitKey(config.key_poll_ms);
+            key = gui.waitKey(config.key_poll_ms);
             const auto gui_finished = Clock::now();
             timing_sample[GuiEvents] = milliseconds(frame_finished, gui_finished);
             timing_sample[FrameWithGui] = milliseconds(frame.processing_started, gui_finished);
@@ -532,14 +531,45 @@ int main(int argc, char** argv) {
             }
             timings.add(timing_sample, refresh, frame.sequence, frame.processing_started, gui_finished);
         } while (key != config.exit_key_code && !stop_requested &&
-                 cv::getWindowProperty(config.model_window,cv::WND_PROP_VISIBLE) != 0);
+                 gui.getWindowProperty(config.model_window,cv::WND_PROP_VISIBLE) != 0);
 
         if (gimbal) gimbal->stop();
         timings.flush();
-        cv::destroyAllWindows();
+        if (recorder) recorder->finish();
+
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "EKF error: " << error.what() << '\n';
         return 1;
     }
+}
+
+int main(int argc, char** argv) {
+    bool headless = false;
+    std::vector<char*> args{argv[0]};
+    for (int i=1;i<argc;++i) {
+        if (std::string(argv[i])=="--headless") headless=true;
+        else args.push_back(argv[i]);
+    }
+    GuiDispatch gui(!headless);
+    std::atomic<bool> finished{false};
+    int result=1;
+    std::jthread tracking([&] {
+        result=run_tracking(static_cast<int>(args.size()),args.data(),gui);
+        finished=true;
+    });
+    try {
+        while (!finished) {
+            if (headless) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            else gui.pump(10);
+        }
+    } catch (const std::exception& error) {
+        stop_requested=1;
+        tracking.join();
+        std::cerr << "GUI error: " << error.what() << '\n';
+        return 1;
+    }
+    tracking.join();
+    if (!headless) cv::destroyAllWindows();
+    return result;
 }

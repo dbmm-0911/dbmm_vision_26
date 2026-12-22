@@ -83,7 +83,6 @@ public:
     /// 一帧的预处理缓冲与填边参数。每个并行处理中的帧持有自己的实例。
     class PreparedInput {
         friend class ArmorPoseDetector;
-        cv::Mat resized_;
         cv::Mat letterboxed_;
         cv::Mat blob_;
         float scale_ = 1.0F;

@@ -24,6 +24,8 @@ public:
     /// 按配置间隔轮询，直到收到新帧或超时。
     bool wait_for_frame(CameraFrame& frame, std::chrono::milliseconds timeout);
 
+    std::optional<CameraFrame> latest_feedback() const;
+
     /// 发送绝对 yaw 和向上为正的 pitch，rad；distance=-1 解除跟随。仅支持单个命令写端。
     /// 实机仅下发角度，解除跟随时清空待发队列，不发送零角度。
     void command_gimbal(std::uint64_t timestamp_ns, cv::Vec2d angle, double distance_m);

@@ -134,9 +134,11 @@ void YuntaiPoseSender::transmit(std::stop_token stop) {
         if (remaining.empty()) {
             const std::lock_guard lock(mutex_);
             if (!count_ || session != queued_session_.lock()) continue;  // poll 等待期间可能已取消跟随。
-            frame = queue_[first_];
-            first_ = (first_ + 1) % queue_.size();
-            --count_;
+            // 可写时仅发送最新命令；已开始的短写仍保持完整。
+            frame = queue_[(first_ + count_ - 1) % queue_.size()];
+            dropped_ += count_ - 1;
+            first_ = (first_ + count_) % queue_.size();
+            count_ = 0;
             writing_ = true;
             remaining = frame;
         }

@@ -19,7 +19,7 @@ enum TimingStage : std::size_t {
     PipelineQueue, ResultQueue, PreprocessOverlap, Inference, Decode,
     KeypointRefinement, PoseEstimation, Tracking, Rendering, Display,
     GuiEvents, PreRenderTotal, FrameTotal, FrameWithGui,
-    CaptureToRead, CaptureToTracking, CaptureToGui, TimingStageCount
+    CaptureToRead, CaptureToTracking, CaptureToGui, CaptureWait, TimingStageCount
 };
 
 constexpr std::size_t kTimingWindow = 120;
@@ -28,7 +28,7 @@ constexpr std::array<std::string_view, TimingStageCount> kTimingNames{
     "pipeline_queue", "result_queue", "preprocess_overlap", "inference",
     "decode_nms", "keypoint_refine", "pose_estimation", "tracking", "rendering",
     "display", "gui_events", "pre_render_total", "frame_total", "frame_with_gui",
-    "capture_to_read", "capture_to_tracking", "capture_to_gui"};
+    "capture_to_read", "capture_to_tracking", "capture_to_gui", "capture_wait"};
 
 // 按批次统计各阶段的耗时分布，同时记录实际刷新窗口的帧数。
 class TimingWindow {
@@ -60,6 +60,7 @@ public:
             const auto end = std::min(prepared.preprocess_finished, previous_forward_finished_);
             sample[PreprocessOverlap] = std::max(0.0, milliseconds(start, end));
         }
+        sample[CaptureWait] = frame.capture_wait_ms;
         sample[FrameAcquire] = milliseconds(frame.processing_started, frame.color_convert_started);
         sample[ColorConvert] = frame.color_convert_ms;
         sample[Letterbox] = timing.letterbox_ms;

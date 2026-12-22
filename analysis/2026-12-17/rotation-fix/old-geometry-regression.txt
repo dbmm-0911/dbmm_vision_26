@@ -1,5 +1,0 @@
-Traceback (most recent call last):
-  File "/home/dbmm/code/EKF/tests/flat_spin_replay_test.py", line 22, in <module>
-    assert abs(float(r['yaw_rate']))<6.5,r
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-AssertionError: {'timestamp_ns': '1797490977350227005', 'sequence': '2223', 'candidates': '1', 'observations': '1', 'matches': '0', 'initialized': '0', 'observation_age_s': '0.0857979', 'x': '1.91343', 'y': '0.0237904', 'z': '-0.444791', 'yaw': '-0.206632', 'yaw_rate': '-6.69052', 'pitch': '-0.00887051', 'roll': '0.00707765'}

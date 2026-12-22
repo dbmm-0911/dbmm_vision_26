@@ -13,7 +13,6 @@ struct AimConfig {
 };
 struct ActuatorConfig {
     bool enabled = true;
-    bool require_kinematics=false;
     cv::Vec2d angle_gain{50,50};
     cv::Vec2d rate_time_constant{.02,.02};
     double input_delay_seconds=.03;

@@ -60,7 +60,7 @@ private:
     MotionLimits<Axes> limits_;
     bool bounded_position_ = false;
     Eigen::MatrixXd position_map_, constraints_;
-    Eigen::LLT<Eigen::MatrixXd> factor_;
+    Eigen::LLT<Eigen::MatrixXd> factor_, free_factor_;
 };
 
 }  // namespace ekf

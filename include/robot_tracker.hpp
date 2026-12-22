@@ -102,6 +102,7 @@ public:
     explicit RobotTracker(TrackerConfig config);
 
     bool initialized() const { return height_group_.has_value(); }
+    cv::Matx33d tilt_rotation() const;
     std::optional<TrackerSnapshot> snapshot() const {
         if (!initialized()) return std::nullopt;
         return TrackerSnapshot{state_, covariance_, *height_group_, tilt_rate_};
@@ -119,6 +120,7 @@ public:
     // Conditional forecast with a stationary chassis center. Leaves the live EKF untouched.
     RobotTracker stationary_center_forecast() const;
     PredictedPlate predicted_plate(std::size_t slot, double seconds) const;
+    cv::Vec3d predicted_plate_normal(std::size_t slot, double seconds) const;
     cv::Vec3d predicted_plate_center(std::size_t slot, double seconds) const;
     std::array<PredictedPlate, 4> plates(double seconds = 0.0) const;
     /// 读取当前或向前外推指定秒数后的底盘中心，不改变滤波状态。

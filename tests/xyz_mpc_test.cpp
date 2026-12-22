@@ -1,4 +1,4 @@
-#include "xyz_simulation.hpp"
+#include "xyz_preview.hpp"
 #include <array>
 #include <cmath>
 #include <limits>
@@ -112,16 +112,16 @@ int main() {
     c.horizon = 257;
     expect_invalid([&]{ XYZMpc solver(c); });
 
-    XYZSimulation regular, irregular;
+    XYZPreview regular, irregular;
     const auto waiting = regular.panel();
-    const auto sample = [](XYZSimulation& simulation, int ms) {
+    const auto sample = [](XYZPreview& preview, int ms) {
         const double t = ms*0.001;
         const cv::Vec3d velocity(0.25,-0.15,0.2);
         const cv::Vec3d position = cv::Vec3d(3,-4,0.5)+velocity*t;
-        std::array<XYZState,XYZSimulation::steps> forecast;
-        for (int i = 0; i < XYZSimulation::steps; ++i)
-            forecast[i] = {position+velocity*((i+1)*XYZSimulation::dt),velocity};
-        simulation.record(ms*1'000'000ULL,{position,velocity},forecast);
+        std::array<XYZState,XYZPreview::steps> forecast;
+        for (int i = 0; i < XYZPreview::steps; ++i)
+            forecast[i] = {position+velocity*((i+1)*XYZPreview::dt),velocity};
+        preview.record(ms*1'000'000ULL,{position,velocity},forecast);
     };
     for (int ms = 0; ms <= 12000; ms += 50) sample(regular,ms);
     sample(irregular,0);
@@ -150,18 +150,18 @@ int main() {
     regular.record(3'000'000'000ULL,{{0,0,std::numeric_limits<double>::quiet_NaN()},{}});
     check(regular.history().empty() && regular.plan().predicted.empty());
 
-    XYZSimulation startup;
+    XYZPreview startup;
     sample(startup,0);
     sample(startup,49);
     check(startup.history().size() == 1);
     sample(startup,50);
     check(startup.history().size() == 2 && startup.history().back().platform.position[2] > 0.5);
 
-    XYZSimulation anticipating, holding;
+    XYZPreview anticipating, holding;
     anticipating.record(0,{});
     holding.record(0,{});
-    std::array<XYZState,XYZSimulation::steps> upcoming{};
-    for (int i = 1; i < XYZSimulation::steps; ++i) upcoming[i].position[2] = 0.02*i;
+    std::array<XYZState,XYZPreview::steps> upcoming{};
+    for (int i = 1; i < XYZPreview::steps; ++i) upcoming[i].position[2] = 0.02*i;
     anticipating.record(50'000'000,{},upcoming);
     holding.record(50'000'000,{});
     check(anticipating.plan().acceleration[2] > 0.1);

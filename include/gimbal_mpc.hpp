@@ -1,32 +1,37 @@
 #pragma once
 
 #include "xyz_mpc.hpp"
+#include "camera_frame.hpp"
 #include "aim_config.hpp"
-#include "fire_control.hpp"
 #include <cstdint>
 #include <optional>
+#include <limits>
 
 namespace ekf {
 
 struct GimbalConfig {
     bool enabled = false;
     AimConfig aim;
-    FireConfig fire;
     ActuatorConfig actuator;
     MotionMpcConfig mpc{.horizon=20, .dt=0.05, .position_weight=80,
                         .velocity_weight=1, .acceleration_weight=0.005, .max_iterations=600};
     cv::Vec2d max_rate{3,2};                 // yaw、pitch，rad/s
     cv::Vec2d max_acceleration{12,8};        // rad/s²
+    double min_yaw = -std::numeric_limits<double>::infinity();
+    double max_yaw = std::numeric_limits<double>::infinity();
+    cv::Vec2d position_deadband{};
+    double lower(int axis) const { return axis ? min_pitch : min_yaw; }
+    double upper(int axis) const { return axis ? max_pitch : max_yaw; }
     double min_pitch = -0.78;
     double max_pitch = 0.78;
     double min_target_distance = 0.2;
     double feedback_filter_seconds = 0.06;
     double command_delay_seconds = 0.03;
     double timeout_seconds = 0.2;
-    // Actuator MPC can replan more frequently than its prediction grid.
+    // Both planners can replan inside the prediction grid.
     double control_period_seconds = 0;
     double control_period() const {
-        return actuator.enabled && control_period_seconds>0 ? control_period_seconds : mpc.dt;
+        return control_period_seconds>0 ? control_period_seconds : mpc.dt;
     }
 };
 
@@ -66,21 +71,21 @@ private:
     MotionMpc<2> solver_;
 };
 
-// MPC 规划连续的角度设定值，Talos PID 闭合实际角度环。
-// 已发出的指令状态独立推进，延迟/噪声的实际角速度不会反馈为新的指令速度。
+// MPC 规划连续的角度设定值，由串口下位机闭合实际角度环。
+// 多速率控制时沿第一段恒加速度轨迹推进一个控制周期。
 class GimbalFollower {
 public:
     explicit GimbalFollower(GimbalConfig config = {}) : config_(config), solver_(config) {}
     void reset();
-    // 返回空值表示尚未到下一控制周期；首次/超时重启时从实际角度静止起步。
+    // 返回空值表示尚未到下一控制周期。
     std::optional<GimbalPlan> update(std::uint64_t command_timestamp_ns,
         const GimbalState& feedback, std::span<const XYZState> target, const XYZState& observer = {},
         bool enforce_period = true);
 private:
     GimbalConfig config_;
     GimbalMpc solver_;
-    std::optional<GimbalState> command_;
-    GimbalPlan trajectory_;
+    GimbalState command_{};
+    bool started_ = false;
     std::uint64_t previous_ns_ = 0;
 };
 
@@ -90,13 +95,15 @@ public:
     explicit GimbalFeedback(GimbalConfig config = {}) : config_(config) {}
     void reset();
     bool record(std::uint64_t timestamp_ns, const cv::Matx33d& optical_to_tracking,
-                cv::Vec3d camera_origin, std::optional<cv::Vec3d> pivot_origin = std::nullopt);
+                cv::Vec3d camera_origin, std::optional<cv::Vec3d> pivot_origin = std::nullopt,
+                const std::optional<GimbalMotion>& motion = std::nullopt);
     GimbalState state(double latency_seconds = 0) const;
     XYZState observer(double latency_seconds = 0) const;
     bool ready() const { return ready_; }
 private:
     GimbalConfig config_;
     GimbalState state_{};
+    cv::Vec2d acceleration_{};
     XYZState observer_{};
     std::optional<cv::Vec3d> previous_pivot_;
     std::uint64_t previous_ns_ = 0;

@@ -158,8 +158,7 @@ int main(int argc,char**argv) {
         if(tick>20){const auto error=cv::norm(state.angle-ref.front().angle);error2+=error*error;++count;}
     }
     std::cout<<"mismatched_model_rmse_rad="<<std::sqrt(error2/count)<<'\n';check(std::sqrt(error2/count)<.015);
-    // Replay the simulator's axis PID equations at an explicitly fixed 120 Hz.
-    // This is a source-equation comparison, not a Bevy/Talos engine measurement.
+    // Replay the axis PID equations at an explicitly fixed 120 Hz.
     ActuatorMpc pid_mpc(config,config.actuator);state={};fifo.clear();held={};error2=0;count=0;
     cv::Vec2d previous_error{};const double pid_dt=1./120.;
     for(int tick=0;tick<160;++tick) {
@@ -179,10 +178,10 @@ int main(int argc,char**argv) {
             }
             state.angle[1]=std::clamp(state.angle[1],config.min_pitch,config.max_pitch);
         }
-        record("talos_pid_equations",t+dt,ref.front(),state,plan);now+=50'000'000;
+        record("axis_pid_equations",t+dt,ref.front(),state,plan);now+=50'000'000;
         if(tick>20){const auto error=cv::norm(state.angle-ref.front().angle);error2+=error*error;++count;}
     }
-    std::cout<<"talos_pid_equation_rmse_rad="<<std::sqrt(error2/count)<<'\n';check(std::sqrt(error2/count)<.015);
+    std::cout<<"axis_pid_equation_rmse_rad="<<std::sqrt(error2/count)<<'\n';check(std::sqrt(error2/count)<.015);
     // A changed measured state must alter the command even with the same target and history.
     ActuatorMpc first(config,config.actuator),second(config,config.actuator);
     std::vector<GimbalState> zero(config.mpc.horizon);

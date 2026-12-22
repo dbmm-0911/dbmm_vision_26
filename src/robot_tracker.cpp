@@ -82,6 +82,10 @@ double mahalanobis_squared(const Eigen::VectorXd& innovation, const Eigen::Matri
         ? result : std::numeric_limits<double>::infinity();
 }
 
+cv::Matx33d RobotTracker::tilt_rotation() const {
+    return rotation_y(state_[kPitch]) * rotation_x(state_[kRoll]);
+}
+
 RobotTracker::RobotTracker(TrackerConfig config) : config_(config) {}
 
 std::optional<PlateMatch> RobotTracker::initialize(
@@ -124,7 +128,7 @@ std::optional<PlateMatch> RobotTracker::initialize(
         }
         state_[kYaw] = wrap_angle(*first.yaw - slot.azimuth);
     }
-    const auto tilt = rotation_y(state_[kPitch]) * rotation_x(state_[kRoll]);
+    const auto tilt = tilt_rotation();
     const auto axes = attitude_axes(state_[kPitch], tilt);
     const double alpha = state_[kYaw] + slot.azimuth;
     const cv::Vec3d radial = tilt * cv::Vec3d(std::cos(alpha), std::sin(alpha), 0);
@@ -323,6 +327,15 @@ cv::Vec3d RobotTracker::predicted_plate_center(std::size_t index,double t) const
     auto point=rotation_y(state_[kPitch])*(rotation_x(state_[kRoll])*offset);
     for(int i=0;i<3;++i)point[i]+=state_[i]+state_[i+3]*t+state_[i+6]*half_t2;
     return point;
+}
+
+// Visibility only needs the rotated normal, not a full EKF observation Jacobian.
+cv::Vec3d RobotTracker::predicted_plate_normal(std::size_t index,double t) const {
+    if(!initialized() || index>=config_.slots.size() || t<0 || !std::isfinite(t))
+        throw std::invalid_argument("Invalid plate prediction");
+    const double yaw=state_[kYaw]+state_[kYaw+1]*t+state_[kYaw+2]*(.5*t*t);
+    const auto tilt=rotation_y(state_[kPitch])*rotation_x(state_[kRoll]);
+    return tilt*rotation_z(yaw)*slot_rotation(config_.slots[index])*cv::Vec3d(0,0,-1);
 }
 
 PredictedPlate RobotTracker::predicted_plate(std::size_t slot, double seconds) const {

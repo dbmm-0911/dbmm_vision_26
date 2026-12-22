@@ -4,24 +4,25 @@
 
 #include "plate_association.hpp"
 #include "pnp_solver.hpp"
-#include "simulator_frame_reader.hpp"
+#include "camera_frame.hpp"
 #include "gimbal_mpc.hpp"
 
 namespace ekf {
 
-/// 相机外参配置，支持仿真器同步位姿与固定外参两种模式。
+// OpenCV 光学系（右、下、前）到机械系（前、左、上）的坐标轴换算。
+inline const cv::Matx33d kOpticalToForwardLeftUp{0,0,1, -1,0,0, 0,-1,0};
+
+/// 相机外参配置，支持串口同步位姿与固定外参两种模式。
 struct CameraTransformConfig {
     bool use_synchronized_pose;
-    cv::Matx33d raw_gimbal_to_published;
-    cv::Matx33d optical_to_published_camera;
-    cv::Matx33d fixed_optical_to_tracking;
-    cv::Vec3d fixed_translation_m;
+    cv::Matx33d optical_to_gimbal;
+    cv::Vec3d camera_offset_m;
     double min_normal_horizontal;
 };
 
 /// 程序启动时加载的完整配置，包含各处理模块的参数和运行选项。
 struct AppConfig {
-    SimulatorConfig simulator;
+    CameraInputConfig camera_input;
     DetectorConfig detector;
     PnPConfig pnp;
     CameraTransformConfig camera;

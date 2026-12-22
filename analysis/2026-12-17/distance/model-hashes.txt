@@ -1,2 +1,0 @@
-301bc2c1b575a1ad07d9d188a3cca986373935189a904271745ea20bf6476cf1  models/armor_yolo11n_pose_640.onnx
-2a26fa85a53a313947ba4ec6e978e31193baf3d2bcc048b629a939bd79f75e5e  models/armor_yolo11n_pose_640_rtx.engine

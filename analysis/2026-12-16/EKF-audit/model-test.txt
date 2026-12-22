@@ -1,2 +1,0 @@
-observation_jacobian_max_abs_error=4.28258e-10
-monte_carlo_runs=40 samples=6400 accepted=8000 mean_NIS=23.9243 expected_NIS=24 mean_NEES=17.191 expected_NEES=17

@@ -18,27 +18,51 @@ std::optional<Intercept> ballistic_intercept(const std::function<cv::Vec3d(doubl
     cv::Vec3d muzzle,cv::Vec3d inherited,const AimConfig& c,double near) {
     validate(c);
     if(!finite(muzzle)||!finite(inherited)||!std::isfinite(near))return std::nullopt;
-    const auto displacement=[&](double t){return target(t)-muzzle-inherited*t+cv::Vec3d(0,0,.5*c.gravity*t*t);};
-    const auto residual=[&](double t){auto p=displacement(t);return finite(p)?cv::norm(p)-c.projectile_speed*t:std::numeric_limits<double>::infinity();};
-    // Earliest sign change selects the low-time/low-arc root, including moving/rotating targets.
-    double lo=0,hi=0,previous=residual(0);
-    if(!std::isfinite(previous)||previous<.05)return std::nullopt;
-    for(int i=1;i<=256;++i){hi=c.max_flight_seconds*i/256.;double value=residual(hi);
-        if(!std::isfinite(value))return std::nullopt;
-        if(value<=0){break;}lo=hi;
+    cv::Vec3d point, direction;
+    const auto residual=[&](double t) {
+        point=target(t);
+        direction=point-muzzle-inherited*t+cv::Vec3d(0,0,.5*c.gravity*t*t);
+        return finite(direction) ? cv::norm(direction)-c.projectile_speed*t :
+            std::numeric_limits<double>::infinity();
+    };
+    // Preserve the first sign-changing interval, including for rotating targets.
+    double lo=0, hi=0, left=residual(0), right=left;
+    if(!std::isfinite(left) || left<.05) return std::nullopt;
+    for(int i=1;i<=256;++i) {
+        hi=c.max_flight_seconds*i/256.;
+        right=residual(hi);
+        if(!std::isfinite(right)) return std::nullopt;
+        if(right<=0) break;
+        lo=hi;
+        left=right;
     }
-    if(lo==hi)return std::nullopt;
-    for(int i=0;i<60 && hi-lo>1e-14;++i){const double mid=(lo+hi)*.5;if(residual(mid)>0)lo=mid;else hi=mid;}
-    const double time=(lo+hi)*.5;auto direction=displacement(time);
-    const double error=std::abs(residual(time));
+    if(right>0) return std::nullopt;
+
+    // Try bracketed linear interpolation on smooth segments. Switch to
+    // bisection for flat, highly curved or poorly conditioned residuals.
+    double time=hi, error=std::abs(right);
+    const double tolerance=std::min(1e-13,c.intercept_tolerance_m);
+    for(int i=0;i<66 && error>tolerance;++i) {
+        time=(lo+hi)*.5;
+        if(i<6 && hi-lo>1e-14) {
+            const double trial=lo+(hi-lo)*(left/(left-right));
+            if(trial>lo && trial<hi) time=trial;
+        }
+        const double value=residual(time);
+        if(!std::isfinite(value)) return std::nullopt;
+        error=std::abs(value);
+        if(hi-lo<=1e-14) break;
+        if(value>0) { lo=time; left=value; }
+        else { hi=time; right=value; }
+    }
     if(error>c.intercept_tolerance_m||std::hypot(direction[0],direction[1])<1e-6)return std::nullopt;
-    Intercept result;result.flight_seconds=time;result.residual_m=error;result.target_position=target(time);
+    Intercept result;result.flight_seconds=time;result.residual_m=error;result.target_position=point;
     result.sight=line_of_sight({direction,{}},{},near,.001);
     return result;
 }
 AimReferenceGenerator::AimReferenceGenerator(AimConfig config):config_(config){validate(config_);}
 std::optional<AimSample> AimReferenceGenerator::select(const RobotTracker& target,
-    std::uint64_t launch, double age, const XYZState& muzzle, double near, int previous, bool direct_spin) const {
+    std::uint64_t launch, double age, const XYZState& muzzle, double near, int previous) const {
     const auto origin = muzzle.position;
     double best=std::numeric_limits<double>::infinity();std::optional<AimSample> chosen;
     const int count=config_.plate_tracking?4:1;
@@ -50,17 +74,9 @@ std::optional<AimSample> AimReferenceGenerator::select(const RobotTracker& targe
         if(!hit)continue;
         const auto view=origin-hit->target_position;const double distance=cv::norm(view);
         double cosine=1;
-        if(config_.plate_tracking)cosine=target.predicted_plate(slot, age+hit->flight_seconds).outward_normal().dot(view)/distance;
+        if(config_.plate_tracking)cosine=target.predicted_plate_normal(slot,age+hit->flight_seconds).dot(view)/distance;
         if(cosine<config_.min_view_cosine)continue;
-        // Score both ends of the flight. The reference remains the moving
-        // plate centre at impact, including on the first step after handover.
-        double visibility_cost=0;
-        if(direct_spin && config_.plate_tracking){
-            const auto plate=target.predicted_plate(slot,age);
-            const auto ray=origin-plate.center;
-            visibility_cost=.6*(1-plate.outward_normal().dot(ray)/std::max(1e-6,cv::norm(ray)));
-        }
-        const double cost=distance+visibility_cost+.4*(1-cosine)+(previous>=0&&slot!=previous?config_.switch_penalty_m:0);
+        const double cost=distance+.4*(1-cosine)+(previous>=0&&slot!=previous?config_.switch_penalty_m:0);
         if(cost<best) {
             best=cost;AimSample sample;sample.reference=hit->sight;sample.launch_ns=launch;
             sample.hit_ns=launch+std::uint64_t(std::llround(hit->flight_seconds*1e9));
@@ -139,16 +155,17 @@ AimPreview AimReferenceGenerator::preview(const RobotTracker& target, std::uint6
 }
 
 std::vector<AimSample> AimReferenceGenerator::generate(const RobotTracker& target,std::uint64_t state_ns,
-    std::uint64_t now,int horizon,double dt,const XYZState& muzzle,double near,bool allow_prefix,bool direct_spin) {
+    std::uint64_t now,int horizon,double dt,const XYZState& muzzle,double near,bool allow_prefix) {
     if(!target.initialized()||now<state_ns||horizon<1||!std::isfinite(dt)||dt<=0)throw std::invalid_argument("Invalid aim time interface");
     std::vector<AimSample> result;
+    result.reserve(horizon+1);
     const int initial_slot=slot_;int previous=initial_slot;
     for(int i=0;i<=horizon;++i) {
         const double launch_offset=i*dt;
         const auto launch=now+std::uint64_t(std::llround(launch_offset*1e9));
         const double age=(launch-state_ns)*1e-9;
         const auto origin=muzzle.position+muzzle.velocity*launch_offset;
-        auto chosen=select(target,launch,age,{origin,muzzle.velocity},near,previous,direct_spin);
+        auto chosen=select(target,launch,age,{origin,muzzle.velocity},near,previous);
         if(!chosen && allow_prefix) break;
         if(!chosen)throw std::invalid_argument("No front-facing reachable plate / ballistic solution");
         near=chosen->reference.angle[0];previous=chosen->slot;result.push_back(*chosen);

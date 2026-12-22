@@ -2,25 +2,20 @@
 
 #include "gimbal_mpc.hpp"
 #include "aim_reference.hpp"
-#include "observation_frame.hpp"
+#include "observation_pipeline.hpp"
 #include <filesystem>
 #include <fstream>
 
 namespace ekf {
 
 struct ProcessingRecord {
-    std::vector<ArmorDetection> raw_detections;
-    std::vector<ArmorDetection> refined_detections;
-    // One entry for each refined detection, including rejected PnP results.
-    std::vector<std::optional<ArmorObservation>> pnp;
+    ObservationTrace observation;
     std::vector<PlateMeasurement> measurements;
     std::vector<PlateMatch> matches;
     std::optional<CameraTransform> camera;
     std::optional<TrackerSnapshot> tracker;
     std::optional<GimbalPlan> plan;
     GimbalState feedback;
-    FireDecision fire;
-    bool mechanical_reachable=true;
     std::vector<AimSample> aim;
     bool muzzle_assumed_camera = true;
     double reference_ms = 0;
@@ -38,7 +33,7 @@ struct ProcessingRecord {
 class FrameRecorder {
 public:
     explicit FrameRecorder(const std::filesystem::path& root, const std::filesystem::path& config);
-    void write(const SimulatorFrame& frame, const ProcessingRecord& record);
+    void write(const CameraFrame& frame, const ProcessingRecord& record);
     const std::filesystem::path& directory() const { return directory_; }
 private:
     std::filesystem::path directory_;

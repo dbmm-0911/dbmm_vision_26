@@ -7,7 +7,7 @@
 
 namespace ekf {
 cv::Mat gimbal_panel(const GimbalPlan* plan, const GimbalState& feedback,
-                     double dt, std::string_view status,std::string_view fire_status) {
+                     double dt, std::string_view status) {
     const cv::Scalar white(245,241,232), muted(180,165,146), grid(67,52,42),
                      gold(70,190,255), cyan(212,221,42);
     constexpr double degrees = 180/std::numbers::pi;
@@ -15,13 +15,11 @@ cv::Mat gimbal_panel(const GimbalPlan* plan, const GimbalState& feedback,
     const auto text = [&](int x,int y,const std::string& s,double size,cv::Scalar color,int width=1) {
         cv::putText(image,s,{x,y},cv::FONT_HERSHEY_SIMPLEX,size,color,width,cv::LINE_AA);
     };
-    std::string fire_label(fire_status);std::replace(fire_label.begin(),fire_label.end(),'_',' ');
     text(26,48,"GIMBAL MPC",0.95,white,2);
     text(26,84,std::string(status),0.61,muted);
     text(26,122,"Gold: target LOS   Cyan: gimbal plan",0.59,white);
     if (!plan || plan->predicted.empty()) {
         text(70,440,"Waiting for target / feedback",0.8,muted);
-        text(26,873,"Fire: "+fire_label,0.58,muted);
         return image;
     }
     const auto& current_target = plan->reference.front();
@@ -61,7 +59,6 @@ cv::Mat gimbal_panel(const GimbalPlan* plan, const GimbalState& feedback,
     text(26,798,plan->converged ? "Converged" : "Iteration limit / feasible plan",0.6,plan->converged ? cyan : gold);
     text(420,798,cv::format("%d iter",plan->iterations),0.58,muted);
     text(26,840,plan->recovering ? "Recovering inside pitch travel" : plan->pitch_limited ? "Target clipped to pitch travel" : "Yaw wrap + pitch travel + rate limits",0.58,muted);
-    text(26,880,"Fire: "+fire_label,0.58,fire_status.starts_with("SHOT")?gold:white);
     return image;
 }
 }  // namespace ekf

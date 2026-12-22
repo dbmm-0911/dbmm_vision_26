@@ -113,22 +113,21 @@ constexpr int kDetectorPaddingValue = 114;
 constexpr int kKeyPollMs = 1;
 constexpr int kExitKeyCode = 27;
 constexpr char kCudaDetectionWindow[] = "Armor Pose (CUDA)";
-constexpr char kCpuDetectionWindow[] = "Armor Pose (CPU)";
 constexpr char kModelWindow[] = "Robot Model (Camera Overlay)";
 constexpr char kBlankModelWindow[] = "Robot Model (Blank Background)";
 constexpr char kStatusFont[] = "Sans";
 constexpr char kNotTrackingText[] = "未跟踪";
 
-const cv::Matx33d kRawGimbalToPublished{
-    0.906307817053, 0.0, 0.422618197370,
-    0.0, 1.0, 0.0,
-    -0.422618197370, 0.0, 0.906307817053};
-// 光学系的右、下、前依次映射为发布相机系的 −Y、−Z、+X。
-const cv::Matx33d kOpticalToPublishedCamera{
-    0.0, 0.0, 1.0,
-    -1.0, 0.0, 0.0,
-    0.0, -1.0, 0.0};
-const cv::Matx33d kFixedOpticalToTracking = kOpticalToPublishedCamera;
+// 安装角顺序与串口一致。列向量按 Rz(yaw) Ry(pitch) Rx(roll) 旋转。
+cv::Matx33d mount_rotation(const cv::Vec3d& degrees) {
+    const auto angles = degrees * kRadians;
+    const double cp = std::cos(angles[0]), sp = std::sin(angles[0]);
+    const double cy = std::cos(angles[1]), sy = std::sin(angles[1]);
+    const double cr = std::cos(angles[2]), sr = std::sin(angles[2]);
+    return cv::Matx33d(cy,-sy,0, sy,cy,0, 0,0,1) *
+           cv::Matx33d(cp,0,sp, 0,1,0, -sp,0,cp) *
+           cv::Matx33d(1,0,0, 0,cr,-sr, 0,sr,cr);
+}
 
 }  // namespace
 
@@ -140,7 +139,7 @@ AppConfig load_config(const std::filesystem::path& path) {
     }
 
     const auto root = storage.root();
-    const auto simulator = mapping(root, "simulator");
+    const auto camera_input = mapping(root, "camera_input");
     const auto detector = mapping(root, "detector");
     const auto light = mapping(root, "light_bar");
     const auto pnp = mapping(root, "pnp");
@@ -161,6 +160,13 @@ AppConfig load_config(const std::filesystem::path& path) {
             g.control_period_seconds=scalar(gimbal,"control_period_seconds",.001,g.mpc.dt);
         if (!gimbal["max_rate_radps"].empty()) g.max_rate = vec<2>(gimbal,"max_rate_radps",kPositive);
         if (!gimbal["max_acceleration_radps2"].empty()) g.max_acceleration = vec<2>(gimbal,"max_acceleration_radps2",kPositive);
+        if (!gimbal["yaw_limits_deg"].empty()) {
+            const auto limits = vec<2>(gimbal,"yaw_limits_deg",-180,180);
+            g.min_yaw = limits[0]*kRadians;
+            g.max_yaw = limits[1]*kRadians;
+        }
+        if (!gimbal["position_deadband_deg"].empty())
+            g.position_deadband = vec<2>(gimbal,"position_deadband_deg",0,1)*kRadians;
         if (!gimbal["pitch_limits_deg"].empty()) {
             const auto limits = vec<2>(gimbal,"pitch_limits_deg",-89,89);
             g.min_pitch = limits[0]*kRadians;
@@ -192,57 +198,40 @@ AppConfig load_config(const std::filesystem::path& path) {
         }
         if (!gimbal["actuator"].empty()) {
             const auto a=mapping(gimbal,"actuator");
-            if(!a["require_kinematics"].empty())g.actuator.require_kinematics=integer(a,"require_kinematics",0,1)!=0;
             if(!a["enabled"].empty())g.actuator.enabled=integer(a,"enabled",0,1)!=0;
             if(!a["angle_gain_per_second"].empty())g.actuator.angle_gain=vec<2>(a,"angle_gain_per_second",kPositive);
             if(!a["rate_time_constant_seconds"].empty())g.actuator.rate_time_constant=vec<2>(a,"rate_time_constant_seconds",kPositive);
             if(!a["input_delay_seconds"].empty())g.actuator.input_delay_seconds=scalar(a,"input_delay_seconds",0);
         }
-        if(!gimbal["fire_control"].empty()){
-            const auto f=mapping(gimbal,"fire_control");auto& c=g.fire;
-            if(!f["fixed_spin_reference"].empty())
-                c.fixed_spin_reference=integer(f,"fixed_spin_reference",0,1)!=0;
-            if(!f["enabled"].empty())c.enabled=integer(f,"enabled",0,1)!=0;
-            if(!f["settle_seconds"].empty())c.settle_seconds=scalar(f,"settle_seconds",kPositive);
-            if(!f["interval_seconds"].empty())c.interval_seconds=scalar(f,"interval_seconds",kPositive);
-            if(!f["application_delay_seconds"].empty())c.application_delay_seconds=scalar(f,"application_delay_seconds",kPositive);
-            if(!f["max_observation_age_seconds"].empty())c.max_observation_age=scalar(f,"max_observation_age_seconds",kPositive);
-            if(!f["max_frame_age_seconds"].empty())c.max_frame_age=scalar(f,"max_frame_age_seconds",kPositive);
-            if(!f["edge_margin_m"].empty())c.edge_margin=scalar(f,"edge_margin_m",kPositive);
-            c.half_width=.5*scalar(pnp,"width_m",kPositive);c.half_height=.5*scalar(pnp,"height_m",kPositive);
-            FireControl validate_fire(c);
-        }
         const GimbalMpc validate(g);
         const AimReferenceGenerator validate_aim(g.aim);
         if(g.actuator.enabled){const ActuatorMpc validate_actuator(g,g.actuator);}
     }
-    config.simulator = {
-        relative_to(path, str(simulator, "metadata_path")).string(),
-        relative_to(path, str(simulator, "image_pool_path")).string(),
-        integer(simulator, "width", 1), integer(simulator, "height", 1),
-        milliseconds(simulator, "poll_interval_ms")};
+    config.camera_input.width = integer(camera_input, "width", 1);
+    config.camera_input.height = integer(camera_input, "height", 1);
+    config.camera_input.poll_interval = milliseconds(camera_input, "poll_interval_ms");
+    config.camera_input.serial_device = str(camera_input, "serial_device");
+    config.camera_input.serial_baud = integer(camera_input, "serial_baud", 9600, 921600);
+    config.camera_input.serial_buffer_capacity =
+        integer(camera_input, "serial_buffer_capacity", 1, 65536);
+    config.camera_input.serial_send_buffer_capacity =
+        integer(camera_input, "serial_send_buffer_capacity", 1, 65536);
+    config.camera_input.serial_max_age = milliseconds(camera_input, "serial_max_age_ms");
     config.detector = {
-        relative_to(path, str(detector, "model_path")).string(),
+        {},
         {integer(detector, "input_width", 1), integer(detector, "input_height", 1)},
         kDetectorPixelScale, kDetectorPaddingValue,
         static_cast<float>(scalar(detector, "confidence_threshold", 0, 1)),
         static_cast<float>(scalar(detector, "nms_threshold", 0, 1)), {}};
-    if (!detector["backend"].empty()) {
-        const auto backend = str(detector, "backend");
-        if (backend == "cpu") {
-            config.detector.backend = DetectorBackend::Cpu;
-        } else if (backend == "openvino") {
-            config.detector.backend = DetectorBackend::OpenVino;
-        } else if (backend != "cuda") {
-            invalid("detector.backend");
-        }
-    }
-    if (!detector["cuda_fp16"].empty()) {
-        config.detector.cuda_fp16 = integer(detector, "cuda_fp16", 0, 1) != 0;
-    }
-    if (!detector["cuda_engine_path"].empty()) {
-        config.detector.cuda_engine_path =
-            relative_to(path, str(detector, "cuda_engine_path")).string();
+    const auto backend = detector["backend"].empty() ? "cuda" : str(detector, "backend");
+    if (backend == "cuda") {
+        config.detector.backend = DetectorBackend::Cuda;
+        config.detector.cuda_engine_path = relative_to(path, str(detector, "cuda_engine_path")).string();
+    } else if (backend == "openvino") {
+        config.detector.backend = DetectorBackend::OpenVino;
+        config.detector.model_path = relative_to(path, str(detector, "model_path")).string();
+    } else {
+        invalid("detector.backend (cuda or openvino)");
     }
     auto& refinement = config.detector.light_bar;
     refinement.hsv_min = color(light, "hsv_min");
@@ -273,9 +262,31 @@ AppConfig load_config(const std::filesystem::path& path) {
     refinement.displacement_limit = vec<2, float>(light, "displacement_limit", 0);
     refinement.pca_band_sigma_squared = scalar(light, "pca_band_sigma_squared", kPositive);
 
+    cv::Matx33d intrinsic;
+    cv::Vec<double, 5> distortion;
+    if (!camera["intrinsics_file"].empty()) {
+        const auto file = relative_to(path, str(camera, "intrinsics_file"));
+        const cv::FileStorage calibration(file.string(), cv::FileStorage::READ);
+        if (!calibration.isOpened())
+            throw std::runtime_error("Cannot open camera calibration: " + file.string());
+        if (integer(calibration.root(), "image_width", 1) != config.camera_input.width ||
+            integer(calibration.root(), "image_height", 1) != config.camera_input.height)
+            throw std::runtime_error("camera_input size differs from calibration: " + file.string());
+        cv::Mat k, d;
+        calibration["camera_matrix"] >> k;
+        calibration["distortion_coefficients"] >> d;
+        if (k.size() != cv::Size(3, 3) || k.channels() != 1 || !cv::checkRange(k))
+            invalid("camera_matrix");
+        if (d.total() != 5 || d.channels() != 1 || !cv::checkRange(d))
+            invalid("distortion_coefficients");
+        k.convertTo(intrinsic, CV_64F);
+        d.reshape(1, 5).convertTo(distortion, CV_64F);
+    } else {
+        intrinsic = cv::Matx33d(array<9>(camera, "camera_matrix").data());
+        distortion = vec<5>(camera, "distortion");
+    }
     config.pnp = {
-        cv::Matx33d(array<9>(camera, "camera_matrix").data()),
-        vec<5>(camera, "distortion"), scalar(pnp, "width_m", kPositive),
+        intrinsic, distortion, scalar(pnp, "width_m", kPositive),
         scalar(pnp, "height_m", kPositive), scalar(pnp, "min_keypoint_confidence", 0, 1),
         scalar(pnp, "max_reprojection_error_px", kPositive),
         scalar(pnp, "min_armor_area_px", kPositive)};
@@ -286,12 +297,11 @@ AppConfig load_config(const std::filesystem::path& path) {
         invalid("camera_matrix");
     }
 
+    const auto extrinsics = mapping(camera, "extrinsics");
     config.camera = {
         integer(camera, "use_synchronized_pose", 0, 1) != 0,
-        kRawGimbalToPublished,
-        kOpticalToPublishedCamera,
-        kFixedOpticalToTracking,
-        vec<3>(camera, "fixed_translation_m"),
+        mount_rotation(vec<3>(extrinsics, "rotation_deg", -360, 360)) * kOpticalToForwardLeftUp,
+        vec<3>(extrinsics, "translation_mm") * 0.001,
         scalar(camera, "min_normal_horizontal", kPositive, 1)};
 
     // 四块装甲板的几何布局共同描述一个机器人；这里额外约束两组各含两块。
@@ -393,8 +403,7 @@ AppConfig load_config(const std::filesystem::path& path) {
     if (config.detector.backend == DetectorBackend::OpenVino) {
         config.detection_window = "Armor Pose (OpenVINO CPU)";
     } else {
-        config.detection_window = config.detector.backend == DetectorBackend::Cpu
-            ? kCpuDetectionWindow : kCudaDetectionWindow;
+        config.detection_window = kCudaDetectionWindow;
     }
     config.model_window = kModelWindow;
     config.blank_model_window = kBlankModelWindow;
@@ -421,21 +430,15 @@ AppConfig load_config(const std::filesystem::path& path) {
     config.key_poll_ms = kKeyPollMs;
     config.exit_key_code = kExitKeyCode;
     const auto stage = runtime["stage"].empty() ? std::string("ekf_only") : runtime["stage"].string();
-    if(stage!="ekf_only" && stage!="reference_preview" && stage!="mpc_follow" && stage!="sim_fire") invalid("runtime.stage");
+    if(stage!="ekf_only" && stage!="reference_preview" && stage!="mpc_follow") invalid("runtime.stage");
     config.reference_preview = stage == "reference_preview";
     if (config.reference_preview) {
         if (!config.gimbal.aim.ballistic || !config.gimbal.aim.plate_tracking)
             invalid("reference_preview requires gimbal.aim.ballistic and plate_tracking");
         config.show_xyz_mpc = false;
     }
-    // A legacy fire_control flag alone never arms the simulator.
     auto& g = config.gimbal;
-    const bool sim_fire = stage == "sim_fire";
-    if (sim_fire && !(g.enabled && g.fire.enabled && g.aim.ballistic && g.aim.plate_tracking &&
-                      g.actuator.enabled && g.actuator.require_kinematics && config.camera.use_synchronized_pose))
-        invalid("sim_fire requires synchronized pose, gimbal, plate ballistics, fire_control and actuator telemetry");
-    g.enabled = (stage == "mpc_follow" || sim_fire) && g.enabled;
-    g.fire.enabled = sim_fire && g.fire.enabled;
+    g.enabled = stage == "mpc_follow" && g.enabled;
     if (g.enabled) config.show_xyz_mpc = false;
     return config;
 }

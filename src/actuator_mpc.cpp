@@ -61,7 +61,7 @@ GimbalPlan ActuatorMpc::solve(std::uint64_t now,const GimbalState& feedback,std:
         };
         const auto state_constraints=[&](const Row& input,double constant) {
             constrain(map.row(1),base[1],-config_.max_rate[axis],config_.max_rate[axis],config_.max_rate[axis]);
-            if(axis==1)constrain(map.row(0),base[0],config_.min_pitch,config_.max_pitch,1);
+            if(axis==1 || std::isfinite(config_.min_yaw))constrain(map.row(0),base[0],config_.lower(axis),config_.upper(axis),1);
             const Row acceleration=(k*(input-map.row(0))-map.row(1))/tau;
             const double ab=(k*(constant-base[0])-base[1])/tau;
             constrain(acceleration,ab,-config_.max_acceleration[axis],config_.max_acceleration[axis],config_.max_acceleration[axis]);
@@ -86,7 +86,7 @@ GimbalPlan ActuatorMpc::solve(std::uint64_t now,const GimbalState& feedback,std:
             }
             positions.row(step)=map.row(0);rates.row(step)=map.row(1);pb[step]=base[0];vb[step]=base[1];
             Row command=Row::Zero(n);command[step]=1;
-            if(axis==1)constrain(command,0,config_.min_pitch,config_.max_pitch,1);
+            if(axis==1 || std::isfinite(config_.min_yaw))constrain(command,0,config_.lower(axis),config_.upper(axis),1);
             Row difference=command;if(step)difference[step-1]=-1;
             const double interval=step ? dt : config_.control_period();
             const double limit=config_.max_rate[axis]*interval;
@@ -153,7 +153,7 @@ GimbalPlan ActuatorMpc::solve(std::uint64_t now,const GimbalState& feedback,std:
         plan.converged &=converged;plan.primal_residual=std::max(plan.primal_residual,primal);plan.dual_residual=std::max(plan.dual_residual,dual_res);
         if(!converged||!u.allFinite()||primal>std::max(1e-4,config_.mpc.tolerance*10))throw std::invalid_argument("Actuator QP infeasible/unconverged: axis="+std::to_string(axis)+" primal="+std::to_string(primal)+" dual="+std::to_string(dual_res));
         const auto angles=positions*u+pb,velocities=rates*u+vb;
-        plan.command_angle[axis]=u[0];
+        plan.command_angle[axis]=std::clamp(u[0],config_.lower(axis),config_.upper(axis));
         for(int i=0;i<n;++i){plan.predicted[i].angle[axis]=angles[i];plan.predicted[i].rate[axis]=velocities[i];}
         plan.acceleration[axis]=(velocities[0]-feedback.rate[axis])/dt;
     }

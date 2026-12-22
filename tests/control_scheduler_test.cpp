@@ -4,6 +4,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <string_view>
 #include <iostream>
 #include <source_location>
 #include <thread>
@@ -29,12 +31,38 @@ void wait_for(const std::function<bool()>& condition) {
 }
 int main(int argc,char**argv) {
     using namespace std::chrono_literals;
-    check(cooldown_tick_shift(5ms,50ms)==3ms);
-    check(cooldown_tick_shift(55ms,50ms)==0ms);
-    check(cooldown_tick_shift(-2ms,50ms)==0ms);
-    check(cooldown_tick_shift(1ms,50ms)==0ms);
-    check(cooldown_tick_shift(5ms,10ms)==0ms);
-    check(argc==2);auto config=load_config(argv[1]);auto full_model=config.gimbal;full_model.actuator.require_kinematics=false;
+    check(argc==2);auto config=load_config(argv[1]);auto full_model=config.gimbal;
+    // Optional offline timing run. Use EKF_CONTROL_CSV to capture per-tick data.
+    if (const char* mode=std::getenv("IMCA_CONTROL_BENCH")) {
+        const bool step=std::string_view(mode)=="step";
+        std::vector<double> intervals;
+        std::uint64_t previous=0;
+        ControlScheduler run(full_model,[&](std::uint64_t t,cv::Vec2d angle,double distance){
+            if(distance<0)return;
+            check(std::abs(angle[0])<=full_model.max_yaw && std::abs(angle[1])<=full_model.max_pitch);
+            if(previous)intervals.push_back((t-previous)*1e-6);
+            previous=t;
+        });
+        const auto begin=std::chrono::steady_clock::now();
+        for(int i=0;i<500;++i){
+            std::this_thread::sleep_until(begin+i*10ms);
+            RobotTracker tracker(config.tracker);
+            const double yaw=step ? ((i/50)%2 ? -1.35 : 1.35) : std::atan(.5*std::sin(.04*i));
+            const double x=step ? 4*std::cos(yaw) : 4;
+            const double y=x*std::tan(yaw);
+            check(bool(tracker.initialize({{{x,y,.3},3.141592653589793+(step?yaw:0),1.,std::nullopt}})));
+            auto t=now_ns();
+            run.publish({tracker,t,t,std::uint64_t(i+1),camera});
+        }
+        std::this_thread::sleep_until(begin+5s);
+        run.stop();
+        check(!intervals.empty());
+        std::sort(intervals.begin(),intervals.end());
+        std::cout<<"commands="<<intervals.size()+1<<" skipped="<<run.report().skipped_ticks
+                 <<" median_ms="<<intervals[intervals.size()/2]<<" p99_ms="<<intervals[intervals.size()*99/100]
+                 <<" max_ms="<<intervals.back()<<'\n';
+        return 0;
+    }
     config.gimbal.aim.plate_tracking=false;config.gimbal.aim.ballistic=false;config.gimbal.actuator.enabled=false;
     ClockBridge bridge;
     check(bridge.observe(100,1000));check(bridge.unixAt(200)==1100);
@@ -69,10 +97,10 @@ int main(int argc,char**argv) {
             auto st=std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
             auto steady=static_cast<std::uint64_t>(st);
-            follow.publish({filter,wall,wall,std::uint64_t(seq),camera,false,steady,steady});
+            follow.publish({filter,wall,wall,std::uint64_t(seq),camera,steady,steady});
             wait_for([&]{auto r=follow.report();return r.frame_ns==wall && r.command_ns;});
             const auto r=follow.report();
-            check(r.aim.empty() && r.plan && !r.fire.fire && r.status.starts_with("Tracking center"));
+            check(r.aim.empty() && r.plan && r.status.starts_with("Tracking center"));
         };
         const auto wall=now_ns();
         publish(wall,1);
@@ -87,7 +115,7 @@ int main(int argc,char**argv) {
     check(predicted.covariance.trace()>before.covariance.trace());
     bool rejected=false;try{filter.predictAt(1000,999);}catch(const std::invalid_argument&){rejected=true;}check(rejected);
     for(double dt:{.01,.02,.05}) {
-        auto options=config.gimbal;options.mpc.dt=dt;options.timeout_seconds=.35;
+        auto options=config.gimbal;options.mpc.dt=dt;options.control_period_seconds=0;options.timeout_seconds=.35;
         std::mutex mutex;std::vector<Command> commands;
         auto send=[&](std::uint64_t ns,cv::Vec2d,double distance){std::lock_guard lock(mutex);commands.push_back({ns,distance});};
         ControlScheduler scheduler(options,send);
@@ -129,6 +157,6 @@ int main(int argc,char**argv) {
     check(report.plan.has_value()&&report.plan->converged);
     check(report.aim.size()==std::size_t(full.mpc.horizon));
     check(report.aim.front().hit_ns>report.aim.front().launch_ns);
-    check(report.reference_start_ns==report.control_ns+50'000'000);
+    check(report.reference_start_ns==report.control_ns+std::llround(full.mpc.dt*1e9));
     std::cout<<"integrated_model_commands="<<full_commands<<" solve_ms="<<report.plan->solve_ms<<" reference_ms="<<report.reference_ms<<" flight_s="<<report.aim.front().flight_seconds<<'\n';
 }

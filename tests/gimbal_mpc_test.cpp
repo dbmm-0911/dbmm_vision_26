@@ -134,22 +134,56 @@ int main() {
         check(cv::norm(feedback.observer().velocity) < 1e-12);
     }
 
-    // 持续指令轨迹不能用延迟反馈的角速度重新初始化，重复/提前调用也不能多走一步。
-    GimbalFollower follower;
-    reference.assign(c.mpc.horizon,{sight_direction({0.1,0.05})*4,{}});
-    const auto first = follower.update(0,{},reference);
-    check(first.has_value());
-    check(!follower.update(49'000'000,{{},{3,2}},reference));
-    const auto second = follower.update(50'000'000,{{},{-3,-2}},reference);
-    check(second.has_value() && cv::norm(second->command_angle-first->predicted.front().angle) < 1e-12);
-    check(!follower.update(50'000'000,{},reference));
-    invalid([&]{ follower.update(100'000'000,{},std::span<const XYZState>{}); });
-    const auto after_invalid = follower.update(100'000'000,{},reference);
-    check(after_invalid.has_value() && cv::norm(after_invalid->command_angle-second->predicted.front().angle) < 1e-12);
-    const GimbalState reacquired{{0.02,0.01},{2,1}};
-    const auto restarted = follower.update(1'000'000'000,reacquired,reference);
-    check(restarted.has_value() && cv::norm(restarted->command_angle-reacquired.angle) < 1e-12);
+    // At a single rate, send the first predicted point from the latest feedback.
+    GimbalFollower single;
+    reference.assign(20,{sight_direction({.1,.05})*4,{}});
+    check(single.update(0,{},reference).has_value());
+    check(!single.update(49000000,{},reference));
+    const GimbalState measured{{.02,.01},{.3,-.2}};
+    const auto next=single.update(50000000,measured,reference);
+    check(next && cv::norm(next->command_angle-solver.solve(measured,reference).predicted.front().angle)<1e-12);
 
+    // Multiple control ticks per grid step, with a stationary delayed measurement.
+    c = {};
+    c.control_period_seconds = .001;
+    c.mpc.dt = .01;
+    c.mpc.horizon = 40;
+    c.min_yaw = -(c.max_yaw = pi/2);
+    c.min_pitch = -(c.max_pitch = 40*pi/180);
+    c.max_rate = cv::Vec2d::all(475*pi/180);
+    c.max_acceleration = {190,65};
+    c.position_deadband = cv::Vec2d::all(.09*pi/180);
+    GimbalFollower follower(c);
+    reference.assign(40,{sight_direction({.001,.001})*4,{}});
+    check(cv::norm(follower.update(0,{},reference)->command_angle)==0);
+    check(!follower.update(999999,{},reference));
+    reference.assign(40,{sight_direction({.3,.25})*4,{}});
+    invalid([&]{ follower.update(1000000,{},std::span<const XYZState>{}); });
+    cv::Vec2d last{};
+    for (int step=1; step<=40; ++step) {
+        const auto plan = follower.update(step*1000000,{},reference);
+        check(plan.has_value());
+        for(int axis=0;axis<2;++axis) {
+            const double delta = plan->command_angle[axis]-last[axis];
+            check(delta>0 && delta<=c.max_rate[axis]*.001);
+            if(step==1) check(std::abs(delta-plan->acceleration[axis]*.5e-6)<1e-12);
+        }
+        last=plan->command_angle;
+    }
+    for(int axis=0;axis<2;++axis) check(last[axis]>c.position_deadband[axis]);
+    reference.assign(40,{sight_direction({-1.8,0})*4,{}});
+    const auto reverse=GimbalMpc(c).solve({{1.5,0},{}},reference);
+    check(reverse.reference.front().angle[0]==c.min_yaw && reverse.acceleration[0]<0);
+    for(double sign : {-1.,1.}) {
+        const GimbalState outside{{sign*1.7,sign*.8},{}};
+        reference.assign(40,{sight_direction(outside.angle)*4,{}});
+        const auto recovery=GimbalMpc(c).solve(outside,reference);
+        check(recovery.recovering);
+        for(const auto& point:recovery.predicted)
+            check(std::abs(point.angle[0])<=c.max_yaw && std::abs(point.angle[1])<=c.max_pitch);
+        const auto restarted=follower.update(sign<0?1000000000:2000000000,outside,reference);
+        check(cv::norm(restarted->command_angle-cv::Vec2d(sign*c.max_yaw,sign*c.max_pitch))<1e-10);
+    }
     c = {};
     c.min_pitch = c.max_pitch;
     invalid([&]{ GimbalMpc bad(c); });

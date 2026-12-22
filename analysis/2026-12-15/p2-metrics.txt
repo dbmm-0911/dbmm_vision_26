@@ -1,8 +1,0 @@
-closed_loop_rmse_rad=0.000279924 max_error_rad=0.000374044 max_solve_ms=0.665102 converged_ticks=160/160
-constrained_step_final_error_rad=0.000416448
-mismatched_model_rmse_rad=0.00104435
-talos_pid_equation_rmse_rad=0.000704563
-period_ms=10 commands=35 median_interval_ms=9.9993
-period_ms=20 commands=18 median_interval_ms=20.0036
-period_ms=50 commands=7 median_interval_ms=50.0068
-integrated_model_commands=3 solve_ms=0.986148 reference_ms=4.35589 flight_s=0.160079

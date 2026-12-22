@@ -36,7 +36,7 @@ void detections(cv::FileStorage& out,const char* key,const std::vector<ArmorDete
     }
     out << "]";
 }
-void pose(cv::FileStorage& out,const char* key,const std::optional<SimulatorPose>& pose) {
+void pose(cv::FileStorage& out,const char* key,const std::optional<CameraPose>& pose) {
     if (!pose) return;
     out << key << "{" << "sequence" << std::to_string(pose->sequence)
         << "timestamp_ns" << std::to_string(pose->timestamp_ns);
@@ -72,7 +72,7 @@ FrameRecorder::FrameRecorder(const std::filesystem::path& root,const std::filesy
     if (!index_) throw std::runtime_error("Cannot create recording index");
 }
 
-void FrameRecorder::write(const SimulatorFrame& frame,const ProcessingRecord& r) {
+void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
     const auto stem=frame_key(frame.sequence,frame.timestamp_ns);
     const auto json=directory_/"frames"/(stem+".json");
     if (std::filesystem::exists(json)) throw std::runtime_error("Duplicate recording frame");
@@ -93,9 +93,20 @@ void FrameRecorder::write(const SimulatorFrame& frame,const ProcessingRecord& r)
         << "processing_finished_timestamp_ns" << std::to_string(r.processing_finished_timestamp_ns);
     pose(out,"axis_origin",frame.axis_origin);pose(out,"gimbal_pose",frame.gimbal_pose);pose(out,"camera_pose",frame.camera_pose);
     pose(out,"muzzle_pose",frame.muzzle_pose);
-    detections(out,"raw_detections",r.raw_detections);detections(out,"refined_detections",r.refined_detections);
+    if (frame.motion) {
+        const auto& motion = *frame.motion;
+        const auto& v = motion.angular_velocity;
+        const auto& a = motion.angular_acceleration;
+        out << "gimbal_motion" << "{" << "device_timestamp" << motion.device_timestamp
+            << "received_ns" << std::to_string(motion.received_ns)
+            << "synchronized_ns" << std::to_string(motion.synchronized_ns);
+        array(out, "angular_velocity_pyr", std::array{v.pitch, v.yaw, v.roll});
+        array(out, "angular_acceleration_pyr", std::array{a.pitch, a.yaw, a.roll});
+        out << "}";
+    }
+    detections(out,"raw_detections",r.observation.raw_detections);detections(out,"refined_detections",r.observation.refined_detections);
     out << "pnp" << "[";
-    for (const auto& p : r.pnp) {
+    for (const auto& p : r.observation.pnp) {
         out << "{" << "accepted" << int(p.has_value());
         if (p) {vector(out,"rvec",p->pose.rvec);vector(out,"tvec",p->pose.tvec);
             out << "reprojection_error_px" << p->pose.reprojection_error_px << "yaw_refined" << int(p->pose.yaw_refined) << "yaw_refinement_status" << p->pose.yaw_refinement_status << "unconstrained_reprojection_px" << p->pose.unconstrained_reprojection_px;
@@ -133,9 +144,6 @@ void FrameRecorder::write(const SimulatorFrame& frame,const ProcessingRecord& r)
         << "command_sent_timestamp_ns" << std::to_string(r.command_sent_timestamp_ns);
     out << "source_frame_timestamp_ns" << std::to_string(r.control_source_frame_ns)
         << "last_observation_timestamp_ns" << std::to_string(r.control_observation_ns);
-    out << "fire_advice" << int(r.fire.fire) << "fire_reason" << r.fire.reason << "mechanical_reachable" << int(r.mechanical_reachable);
-    vector(out,"fire_miss",r.fire.miss);vector(out,"fire_stddev",r.fire.stddev);
-    if(r.camera&&r.camera->actuator){const auto& a=*r.camera->actuator;out << "actuator" << "{" << "following" << int(a.following) << "simulator" << int(a.simulator) << "fire_authorized" << int(a.fire_authorized) << "shots" << int(a.shots) << "hits" << int(a.hits) << "pitch_limit" << a.pitch_limit;vector(out,"joint_angle",a.local_angle);vector(out,"parent_wxyz",a.parent_wxyz);vector(out,"mount_wxyz",a.mount_wxyz);out << "}";}
     vector(out,"feedback_angle",r.feedback.angle);vector(out,"feedback_rate",r.feedback.rate);
     out << "reference_ms" << r.reference_ms << "muzzle_assumed_camera" << int(r.muzzle_assumed_camera) << "aim" << "[";
     for(const auto& sample:r.aim) {

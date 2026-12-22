@@ -79,12 +79,12 @@ MotionMpc<Axes>::MotionMpc(MotionMpcConfig config, MotionLimits<Axes> limits)
     const double r = c.acceleration_weight / (c.dt*c.dt);
     // ADMM 的二次子问题在每个周期共用同一个正定矩阵。
     const double rho = c.velocity_weight + std::sqrt(r*c.velocity_weight);
-    const Eigen::MatrixXd system =
+    const Eigen::MatrixXd cost =
         c.position_weight * (position_map_.transpose() * position_map_) +
         c.velocity_weight * Eigen::MatrixXd::Identity(n, n) +
-        r / (detail::kDiffScale*detail::kDiffScale) * (diff.transpose() * diff) +
-        rho * (constraints_.transpose() * constraints_);
-    if (!system.allFinite() || factor_.compute(system).info() != Eigen::Success)
+        r / (detail::kDiffScale*detail::kDiffScale) * (diff.transpose() * diff);
+    const Eigen::MatrixXd system = cost + rho * (constraints_.transpose() * constraints_);
+    if (!system.allFinite() || free_factor_.compute(cost).info() != Eigen::Success || factor_.compute(system).info() != Eigen::Success)
         throw std::invalid_argument("Ill-conditioned motion MPC configuration");
 }
 
@@ -131,7 +131,64 @@ MotionPlan<Axes> MotionMpc<Axes>::solve(const MotionState<Axes>& current,
 
     AxisMatrix dual = AxisMatrix::Zero(rows,Axes), v, av, previous;
     MotionPlan<Axes> plan{};
-    for (int k = 1; k <= c.max_iterations; ++k) {
+    // The unconstrained minimizer is also the constrained optimum when feasible.
+    v = free_factor_.solve(rhs);
+    // Small active sets are common at a direction reversal. Project the free
+    // solution onto active faces in the cost metric. Accept only a feasible
+    // solution with nonnegative outward multipliers, otherwise fall back to ADMM.
+    plan.converged = true;
+    for (int axis=0; axis<Axes && plan.converged; ++axis) {
+        const double base = current.position[axis]+0.5*c.dt*current.velocity[axis];
+        const Eigen::VectorXd free = v.col(axis);
+        const Eigen::VectorXd mapped = constraints_*free;
+        Eigen::VectorXd lower(rows), upper(rows);
+        lower.head(n).setConstant(-limits_.max_speed[axis]);
+        upper.head(n).setConstant(limits_.max_speed[axis]);
+        const double dv = detail::kDiffScale*limits_.max_acceleration[axis]*c.dt;
+        lower.segment(n,n).setConstant(-dv);
+        upper.segment(n,n).setConstant(dv);
+        lower[n] += detail::kDiffScale*current.velocity[axis];
+        upper[n] += detail::kDiffScale*current.velocity[axis];
+        if (bounded_position_) {
+            lower.tail(n).setConstant(limits_.min_position[axis]-base);
+            upper.tail(n).setConstant(limits_.max_position[axis]-base);
+        }
+        Eigen::VectorXd values = mapped;
+        constexpr int capacity = 24;
+        int active[capacity], sign[capacity], count=0;
+        Eigen::MatrixXd normals(n,capacity);
+        Eigen::MatrixXd gram(capacity,capacity);
+        Eigen::VectorXd residual(capacity);
+        plan.converged = false;
+        for (int step=0; step<=std::min(capacity,c.max_iterations-1); ++step) {
+            Eigen::Index i,j;
+            const double above=(values-upper).maxCoeff(&i);
+            const double below=(lower-values).maxCoeff(&j);
+            if (std::max(above,below)<=1e-10) {
+                plan.converged=true;
+                plan.iterations=std::max(plan.iterations,step);
+                break;
+            }
+            if (step==capacity || step+1>=c.max_iterations) break;
+            const int face=above>below ? i : j;
+            active[count]=face;
+            sign[count]=above>below ? 1 : -1;
+            residual[count]=mapped[face]-(above>below ? upper[face] : lower[face]);
+            normals.col(count)=free_factor_.solve(constraints_.row(face).transpose());
+            for(int k=0;k<=count;++k)
+                gram(count,k)=gram(k,count)=constraints_.row(active[k]).dot(normals.col(count));
+            ++count;
+            Eigen::LLT<Eigen::MatrixXd> llt(gram.topLeftCorner(count,count));
+            if(llt.info()!=Eigen::Success) break;
+            const Eigen::VectorXd lambda=llt.solve(residual.head(count));
+            bool valid=lambda.allFinite();
+            for(int k=0;k<count;++k) valid &= sign[k]*lambda[k]>=-1e-10;
+            if(!valid) break;
+            v.col(axis).noalias()=free-normals.leftCols(count)*lambda;
+            values.noalias()=constraints_*v.col(axis);
+        }
+    }
+    for (int k = 1; !plan.converged && k <= c.max_iterations; ++k) {
         v = factor_.solve(rhs + rho * constraints_.transpose()*(z-dual));
         av = constraints_*v;
         std::swap(previous,z);

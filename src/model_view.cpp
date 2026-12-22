@@ -123,8 +123,7 @@ void draw_projected_outline(std::span<cv::Mat> images, const PlateOutline& plate
         points.emplace_back(center[0], center[1], center[2]);
     }
     std::vector<cv::Point2d> projected;
-    cv::projectPoints(points, cv::Vec3d::all(0), cv::Vec3d::all(0),
-                      calibration.camera_matrix, calibration.distortion, projected);
+    calibration.project(points, projected);
 
     // 三维投影后逐边裁剪到画布内。相机叠加与空白视图共用同一批像素坐标。
     const cv::Size2l image_size(images.front().cols, images.front().rows);
@@ -174,15 +173,10 @@ void draw_chassis_center(std::span<cv::Mat> images, const cv::Vec3d& center,
         return;
     }
     const cv::Vec3d camera_center = camera.rotation.t() * (center - camera.origin);
-    if (!std::isfinite(camera_center[0]) || !std::isfinite(camera_center[1]) ||
-        !std::isfinite(camera_center[2]) || camera_center[2] < style.projection_near_depth_m) {
-        return;
-    }
-    std::vector<cv::Point2d> projected;
-    cv::projectPoints(std::vector<cv::Point3d>{{camera_center[0], camera_center[1], camera_center[2]}},
-                      cv::Vec3d::all(0), cv::Vec3d::all(0), calibration.camera_matrix,
-                      calibration.distortion, projected);
-    const auto point = pixel(projected.front());
+    if (camera_center[2] < style.projection_near_depth_m) return;
+    const auto projected = calibration.project_optical(camera_center);
+    if (!projected) return;
+    const auto point = pixel(*projected);
     const cv::Size2l image_size(images.front().cols, images.front().rows);
     if (!point || point->x < 0 || point->x >= image_size.width ||
         point->y < 0 || point->y >= image_size.height) {

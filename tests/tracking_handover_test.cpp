@@ -17,19 +17,13 @@ int main(int argc,char**argv){if(argc!=2)return 1;auto config=ekf::load_config(a
   ekf::RobotTracker tracker(config.tracker);ekf::PlateAssociation association(config.association);double last=0,max_age=0;int updates=0;std::array<bool,4> slots{};
   for(int tick=0;tick<1500;++tick){double time=tick/60.,elapsed=std::max(0.,time-1.),ramp=rate/20.,angle=elapsed<ramp?10*elapsed*elapsed:rate*(elapsed-.5*ramp);cv::Matx33d spin(std::cos(angle),-std::sin(angle),0,std::sin(angle),std::cos(angle),0,0,0,1);
    std::vector<ekf::PlateMeasurement> observed;
+   const ekf::PosePriors priors(config.pnp,camera,tracker,1./60,true);
    for(auto plate:initial){auto position=center+spin*(plate.center-center);auto rotation=spin*plate.rotation;auto normal=rotation*cv::Vec3d(0,0,-1);auto view=camera.origin-position;if(normal.dot(view)/cv::norm(view)<.45)continue;
     cv::Vec3d r;cv::Rodrigues(camera.rotation.t()*rotation,r);auto t=camera.rotation.t()*(position-camera.origin);std::vector<cv::Point2f> projected;cv::projectPoints(model,r,t,config.pnp.camera_matrix,config.pnp.distortion,projected);
     ekf::ArmorDetection detection;detection.confidence=1;detection.keypoint_confidence.fill(1);for(int k=0;k<4;++k)detection.keypoints[k]=projected[k]+cv::Point2f(.15F*std::sin(tick*.7+k),.15F*std::cos(tick*.3+k));
-    std::optional<ekf::ArmorPose> prior;double best=1e9;
-    cv::Point2d image_center;for(auto pixel:detection.keypoints)image_center+=cv::Point2d(pixel)*.25;
-    const auto box=cv::boundingRect(std::vector<cv::Point2f>(detection.keypoints.begin(),detection.keypoints.end()));
-    if(tracker.initialized())for(auto prediction:tracker.plates(1./60)){
-     auto predicted_t=camera.rotation.t()*(prediction.center-camera.origin);if(predicted_t[2]<=.1)continue;
-     const cv::Point2d predicted_pixel(config.pnp.camera_matrix(0,0)*predicted_t[0]/predicted_t[2]+config.pnp.camera_matrix(0,2),config.pnp.camera_matrix(1,1)*predicted_t[1]/predicted_t[2]+config.pnp.camera_matrix(1,2));
-     const double distance=cv::norm(predicted_pixel-image_center);
-     if(distance<best&&distance<std::max(12.,.5*std::hypot(box.width,box.height))){best=distance;ekf::ArmorPose pose;pose.tvec=predicted_t;cv::Rodrigues(camera.rotation.t()*prediction.rotation,pose.rvec);prior=pose;}
-    }
-    auto observation=pnp.solve(detection,prior);check(bool(observation),"projected PnP rejected");cv::Matx33d result;cv::Rodrigues(observation->pose.rvec,result);observed.push_back(frame.measurement(*observation,camera,camera.rotation*result));
+    detection.box=cv::boundingRect(std::vector<cv::Point2f>(detection.keypoints.begin(),detection.keypoints.end()));
+    auto observation=pnp.solve(detection,priors.nearest(detection),priors.yaw_constraint());
+    check(bool(observation),"projected PnP rejected");cv::Matx33d result;cv::Rodrigues(observation->pose.rvec,result);observed.push_back(frame.measurement(*observation,camera,camera.rotation*result));
    }
    std::optional<ekf::PlateMatch> seed;size_t matched=0;
    if(tracker.initialized())tracker.predict(1./60);else{seed=tracker.initialize(observed);matched=bool(seed);}

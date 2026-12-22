@@ -14,8 +14,8 @@ bool finite(cv::Vec3d p) {
 
 MotionLimits<2> angular_limits(const GimbalConfig& c) {
     return {c.max_rate,c.max_acceleration,
-            {-std::numeric_limits<double>::infinity(),c.min_pitch},
-            { std::numeric_limits<double>::infinity(),c.max_pitch}};
+            {c.min_yaw,c.min_pitch},
+            {c.max_yaw,c.max_pitch}};
 }
 }  // namespace
 
@@ -46,6 +46,10 @@ GimbalState line_of_sight(const XYZState& target, const XYZState& observer,
 
 GimbalMpc::GimbalMpc(GimbalConfig config)
     : config_(config), solver_(config.mpc,angular_limits(config)) {
+    for (double band : config.position_deadband.val)
+        if (!std::isfinite(band) || band < 0) throw std::invalid_argument("Invalid position deadband");
+    if (!(config.control_period_seconds >= 0 && config.control_period_seconds <= config.mpc.dt))
+        throw std::invalid_argument("Invalid control period");
     if (!std::isfinite(config.min_pitch) || !std::isfinite(config.max_pitch) ||
         config.min_pitch <= -std::numbers::pi/2 || config.max_pitch >= std::numbers::pi/2 ||
         !std::isfinite(config.min_target_distance) || config.min_target_distance <= 0 ||
@@ -84,9 +88,12 @@ GimbalPlan GimbalMpc::solve_angles(const GimbalState& current,
     std::vector<MotionState<2>> reference;
     reference.reserve(target.size());
     GimbalPlan result;
-    double yaw = current.angle[0];
+    // A limited joint cannot take a shortcut across the rear hemisphere.
+    double yaw = std::isfinite(config_.min_yaw) ? 0.0 : current.angle[0];
     for (auto r : target) {
         r.angle[0] = yaw = unwrap_near(r.angle[0],yaw);
+        r.angle[0] = std::clamp(yaw,config_.min_yaw,config_.max_yaw);
+        if (yaw != r.angle[0]) r.rate[0] = 0;
         const double pitch = std::clamp(r.angle[1],config_.min_pitch,config_.max_pitch);
         if (pitch != r.angle[1]) {
             r.angle[1] = pitch;
@@ -97,6 +104,11 @@ GimbalPlan GimbalMpc::solve_angles(const GimbalState& current,
         reference.push_back({r.angle,r.rate});
     }
     auto initial = current;
+    initial.angle[0] = std::clamp(current.angle[0],config_.min_yaw,config_.max_yaw);
+    if (initial.angle[0] != current.angle[0]) {
+        initial.rate[0] = 0;
+        result.recovering = true;
+    }
     const double bounded_pitch = std::clamp(current.angle[1],config_.min_pitch,config_.max_pitch);
     if (bounded_pitch != current.angle[1]) {
         initial.angle[1] = bounded_pitch;
@@ -113,13 +125,13 @@ GimbalPlan GimbalMpc::solve_angles(const GimbalState& current,
     for (const auto& s : plan.predicted) result.predicted.push_back({s.position,s.velocity});
     const auto& next = result.predicted.front();
     result.command_angle = next.angle;
+    result.command_angle[0] = std::clamp(next.angle[0],config_.min_yaw,config_.max_yaw);
     result.command_angle[1] = std::clamp(result.command_angle[1],config_.min_pitch,config_.max_pitch);
     return result;
 }
 
 void GimbalFollower::reset() {
-    command_.reset();
-    trajectory_ = {};
+    started_ = false;
     previous_ns_ = 0;
 }
 
@@ -128,33 +140,38 @@ std::optional<GimbalPlan> GimbalFollower::update(std::uint64_t ns, const GimbalS
     for (int axis = 0; axis < 2; ++axis)
         if (!std::isfinite(feedback.angle[axis]) || !std::isfinite(feedback.rate[axis]))
             throw std::invalid_argument("Non-finite gimbal feedback");
-    auto current_command = command_;
-    if (command_) {
+    if (started_) {
         if (ns <= previous_ns_) return std::nullopt;
-        const double elapsed = (ns-previous_ns_)*1e-9;
-        if (enforce_period && elapsed+1e-9 < config_.mpc.dt) return std::nullopt;
-        if (elapsed > std::min(config_.timeout_seconds,config_.mpc.horizon*config_.mpc.dt)) current_command.reset();
-        else {
-            // 沿上次已规划的轨迹推进到实际发送时刻，适应 50/67 ms 等不规则命令间隔。
-            double remaining = elapsed;
-            for (const auto& next : trajectory_.predicted) {
-                const double step = std::min(remaining,config_.mpc.dt);
-                const auto acceleration = (next.rate-current_command->rate)/config_.mpc.dt;
-                current_command->angle += current_command->rate*step+acceleration*(0.5*step*step);
-                current_command->rate += acceleration*step;
-                remaining -= step;
-                if (remaining <= 1e-9) break;
-            }
+        if (enforce_period && (ns-previous_ns_) < static_cast<std::uint64_t>(std::llround(config_.control_period()*1e9))) return std::nullopt;
+    }
+    const double h = config_.control_period();
+    const bool continuous = started_ && (ns-previous_ns_)*1e-9 <= config_.timeout_seconds;
+    // Plan the setpoint trajectory. The firmware closes the angle loop. Re-seed
+    // from measured pose on acquisition, keeping sub-deadband motion across ticks.
+    auto start = continuous && h < config_.mpc.dt ? command_ : feedback;
+    for (int i=0; i<2; ++i) {
+        if (start.angle[i] < config_.lower(i) || start.angle[i] > config_.upper(i)) {
+            start.angle[i] = std::clamp(feedback.angle[i],config_.lower(i),config_.upper(i));
+            start.rate[i] = 0;
         }
     }
-    if (!current_command) {
-        current_command = GimbalState{feedback.angle,{}};
-        current_command->angle[1] = std::clamp(current_command->angle[1],config_.min_pitch,config_.max_pitch);
+    auto plan = solver_.solve(start,target,observer);
+    for (int i=0; i<2; ++i) {
+        const double band = config_.position_deadband[i];
+        const auto& ref = plan.reference.front();
+        // Only hold a settled axis. Never discard small increments in motion.
+        const bool hold = std::abs(ref.angle[i]-feedback.angle[i]) < band &&
+            std::abs(start.angle[i]-feedback.angle[i]) < band &&
+            std::abs(feedback.rate[i])*config_.mpc.dt < band &&
+            std::abs(start.rate[i]) <= config_.max_acceleration[i]*h &&
+            std::abs(ref.rate[i]) < 1e-6;
+        const double v = hold ? 0 : start.rate[i]+plan.acceleration[i]*h;
+        const double p = hold ? start.angle[i] : start.angle[i]+0.5*h*(start.rate[i]+v);
+        command_.angle[i] = std::clamp(p,config_.lower(i),config_.upper(i));
+        command_.rate[i] = p == command_.angle[i] ? v : 0;
+        plan.command_angle[i] = command_.angle[i];
     }
-    auto plan = solver_.solve(*current_command,target,observer);
-    plan.command_angle = current_command->angle;
-    command_ = current_command;
-    trajectory_ = plan;
+    started_ = true;
     previous_ns_ = ns;
     return plan;
 }
@@ -162,19 +179,21 @@ std::optional<GimbalPlan> GimbalFollower::update(std::uint64_t ns, const GimbalS
 void GimbalFeedback::reset() {
     ready_ = false;
     state_ = {};
+    acceleration_ = {};
     observer_ = {};
     previous_pivot_.reset();
 }
 
 bool GimbalFeedback::record(std::uint64_t ns, const cv::Matx33d& rotation, cv::Vec3d origin,
-                            std::optional<cv::Vec3d> pivot) {
+                            std::optional<cv::Vec3d> pivot, const std::optional<GimbalMotion>& motion) {
     const auto forward = rotation*cv::Vec3d(0,0,1);
     if (!finite(origin) || (pivot && !finite(*pivot)) || !cv::checkRange(cv::Mat(rotation,false)) ||
         std::hypot(forward[0],forward[1]) < 1e-6) {
         reset();
         return false;
     }
-    const auto angles = line_of_sight({forward,{}},{},ready_ ? state_.angle[0] : 0,1e-6).angle;
+    const bool unwrap = ready_ && !std::isfinite(config_.min_yaw);
+    const auto angles = line_of_sight({forward,{}},{},unwrap ? state_.angle[0] : 0,1e-6).angle;
     if (ready_ && ns <= previous_ns_) return false;
     const double elapsed = ready_ ? (ns-previous_ns_)*1e-9 : 0;
     if (!ready_ || elapsed > config_.timeout_seconds) {
@@ -182,7 +201,7 @@ bool GimbalFeedback::record(std::uint64_t ns, const cv::Matx33d& rotation, cv::V
         observer_ = {origin,{}};
     } else {
         const double alpha = -std::expm1(-elapsed/config_.feedback_filter_seconds);
-        for (int axis = 0; axis < 2; ++axis) {
+        if (!motion) for (int axis = 0; axis < 2; ++axis) {
             const double rate = (angles[axis]-state_.angle[axis])/elapsed;
             state_.rate[axis] += alpha*(rate-state_.rate[axis]);
             state_.rate[axis] = std::clamp(state_.rate[axis],-config_.max_rate[axis],config_.max_rate[axis]);
@@ -195,6 +214,24 @@ bool GimbalFeedback::record(std::uint64_t ns, const cv::Matx33d& rotation, cv::V
         state_.angle = angles;
     }
     previous_ns_ = ns;
+    acceleration_ = {};
+    if (motion) {
+        // 下位机 pitch 抬头为负，控制坐标抬头为正。
+        const auto radians = [](GimbalMotion::Axes v) {
+            return cv::Vec2d(v.yaw,-v.pitch)*(std::numbers::pi/180.0);
+        };
+        state_.rate = radians(motion->angular_velocity);
+        acceleration_ = radians(motion->angular_acceleration);
+        for (int i = 0; i < 2; ++i) {
+            if (!std::isfinite(state_.rate[i]) || !std::isfinite(acceleration_[i])) {
+                reset();
+                return false;
+            }
+            state_.rate[i] = std::clamp(state_.rate[i],-config_.max_rate[i],config_.max_rate[i]);
+            const double limit = config_.max_acceleration[i];
+            acceleration_[i] = std::clamp(acceleration_[i],-limit,limit);
+        }
+    }
     previous_pivot_ = pivot;
     ready_ = true;
     return true;
@@ -204,13 +241,22 @@ GimbalState GimbalFeedback::state(double latency) const {
     if (!ready_ || !std::isfinite(latency) || latency < 0 || latency > config_.timeout_seconds)
         throw std::invalid_argument("Stale gimbal feedback");
     auto s = state_;
-    s.angle += s.rate*latency;
+    // 匀加速外推至控制时刻，达到速度上限后匀速。
+    for (int i = 0; i < 2; ++i) {
+        const double v = s.rate[i], a = acceleration_[i], limit = config_.max_rate[i];
+        const double t = a == 0 ? latency :
+            std::clamp((std::copysign(limit,a)-v)/a,0.0,latency);
+        s.rate[i] = std::clamp(v+a*t,-limit,limit);
+        s.angle[i] += (v+s.rate[i])*0.5*t+s.rate[i]*(latency-t);
+    }
     if (std::abs(s.angle[1]) >= std::numbers::pi/2)
         throw std::invalid_argument("Singular gimbal feedback pitch");
     // 限制噪声导致的近限位速度估计，使规划初值具有可制动距离。
-    const double a = config_.max_acceleration[1];
-    s.rate[1] = std::clamp(s.rate[1],-std::sqrt(2*a*std::max(0.0,s.angle[1]-config_.min_pitch)),
-                                    std::sqrt(2*a*std::max(0.0,config_.max_pitch-s.angle[1])));
+    for (int i=0; i<2; ++i) {
+        const double a = config_.max_acceleration[i];
+        s.rate[i] = std::clamp(s.rate[i],-std::sqrt(2*a*std::max(0.0,s.angle[i]-config_.lower(i))),
+                                        std::sqrt(2*a*std::max(0.0,config_.upper(i)-s.angle[i])));
+    }
     return s;
 }
 

@@ -50,10 +50,10 @@ public:
     // usable first step. Other callers still require a complete ballistic solution.
     std::vector<AimSample> generate(const RobotTracker& target,std::uint64_t state_ns,
         std::uint64_t now_ns,int horizon,double dt,const XYZState& muzzle,double yaw_near,
-        bool allow_prefix=false, bool direct_spin=false);
+        bool allow_prefix=false);
 private:
     std::optional<AimSample> select(const RobotTracker& target, std::uint64_t launch,
-        double age, const XYZState& muzzle, double near, int previous, bool direct_spin=false) const;
+        double age, const XYZState& muzzle, double near, int previous) const;
     AimConfig config_;
     int slot_=-1;
     cv::Vec3d anchor_{};

@@ -1,1 +1,0 @@
-frames=3771 updated=2888 missing=883 resets=8 max_observation_age_s=2.05286

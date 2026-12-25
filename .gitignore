@@ -1,0 +1,39 @@
+# CMake build directories
+build/
+build-*/
+build_*/
+cmake-build-*/
+out/build/
+
+# In-source CMake and Ninja builds
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+install_manifest.txt
+compile_commands.json
+/Makefile
+/io/Makefile
+*.ninja
+.ninja_deps
+.ninja_log
+
+# Compiled objects, libraries and executables
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dylib
+*.lib
+*.dll
+*.exe
+*.pdb
+/imca_vision
+/mindvision_capture
+/*_test
+/io/*_test
+/io/yuntai_pose_receive
+/io/yuntai_pose_plot
+/io/yuntai_pose_send

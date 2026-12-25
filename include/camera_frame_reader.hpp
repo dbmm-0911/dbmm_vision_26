@@ -1,6 +1,7 @@
 #pragma once
 
 #include "camera_frame.hpp"
+#include "capture_clock.hpp"
 #include <memory>
 
 namespace io {
@@ -32,6 +33,7 @@ public:
 
 private:
     CameraInputConfig config_;
+    CaptureClock capture_clock_;
     int camera_ = 0;
     std::uint64_t sequence_ = 0;
     std::unique_ptr<io::Hi229Serial> imu_;

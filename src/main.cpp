@@ -116,7 +116,6 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
         std::uint64_t previous_timestamp_ns = 0;
         std::uint64_t last_update_ns = 0;
         std::uint64_t last_update_utc = 0;
-        ekf::ClockBridge input_clock;
 
         std::optional<ekf::XYZPreview> xyz_preview;
         if (!gimbal && config.show_xyz_mpc) xyz_preview.emplace();
@@ -194,6 +193,8 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
             : Clock::duration::zero();
         auto next_refresh = Clock::now();
         std::cout << "Frame pipeline: " << (pipeline ? "on" : "off") << std::endl;
+        std::ofstream age_trace;
+        if (!gimbal) if (const char* path = std::getenv("IMCA_FRAME_AGE_TRACE")) age_trace.open(path);
         int key;
 
         do {
@@ -220,26 +221,14 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
                 key = gui.waitKey(config.key_poll_ms);
                 continue;
             }
-            // Use a local monotonic timeline for follow mode. A wall-clock step can
-            // invalidate a queued image but must not invalidate the previous good posterior.
-            auto frame_time = frame.timestamp_ns;
-            const auto steady = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                Clock::now().time_since_epoch()).count();
-            if (gimbal) {
-                const auto capture = ekf::capture_steady_ns(frame.timestamp_ns, unix_now_ns(),
-                                                            steady, config.gimbal.timeout_seconds);
-                if (!capture) {
-                    // The scheduler independently expires the last good input at 200 ms.
-                    key=gui.waitKey(config.key_poll_ms);
-                    continue;
-                }
-                frame_time = *capture;
-            } else if (!input_clock.observe(steady,unix_now_ns())) {
-                clear_preview("Clock reset");
-                tracker=ekf::RobotTracker(config.tracker);
-                observation.reset();
-                previous_sequence.reset();previous_timestamp_ns=0;last_update_ns=0;
-                if (xyz_preview) xyz_preview->reset();
+            // 图像、姿态和 EKF 使用同一单调时钟，避免系统校时改变帧间隔。
+            const auto frame_time = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(frame.captured_at.time_since_epoch()).count());
+            const auto frame_age = Seconds(Clock::now() - frame.captured_at).count();
+            if (age_trace) age_trace << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count() << "," << frame_age * 1000 << "\n";
+            if (gimbal && frame_age > config.gimbal.timeout_seconds) {
+                key = gui.waitKey(config.key_poll_ms);
+                continue;
             }
             // 用取图时间戳计算滤波步长。序号或时间戳未递增的帧不参与处理。
             if (previous_sequence && (*previous_sequence >= frame.sequence ||
@@ -336,14 +325,7 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
             const auto pre_render_finished = Clock::now();
             const double latency = Seconds(pre_render_finished - frame.processing_started).count();
             timing_sample[PreRenderTotal] = milliseconds(frame.processing_started, pre_render_finished);
-            // 相机帧时间戳对应图像进入视觉处理流水线的时刻。
-            // 端到端延迟使用 Unix 时间比较。内部耗时和显示外推使用单调时钟。
-            const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
-            const double capture_to_tracking = now_ns > 0 && frame.timestamp_ns > 0 &&
-                frame.timestamp_ns <= static_cast<std::uint64_t>(now_ns)
-                ? (static_cast<std::uint64_t>(now_ns) - frame.timestamp_ns) / 1'000'000.0
-                : std::numeric_limits<double>::quiet_NaN();
+            const double capture_to_tracking = milliseconds(frame.captured_at, pre_render_finished);
             timing_sample[CaptureToTracking] = capture_to_tracking;
             timing_sample[CaptureToRead] = capture_to_tracking - timing_sample[PreRenderTotal];
 
@@ -390,19 +372,19 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
                     const double seconds = (i+1)*ekf::XYZPreview::dt;
                     reference[i] = {tracker.center(seconds), tracker.velocity(seconds)};
                 }
-                xyz_preview->record(frame.timestamp_ns, {tracker.center(), tracker.velocity()}, reference);
+                xyz_preview->record(frame_time, {tracker.center(), tracker.velocity()}, reference);
             }
             if (config.reference_preview) {
-                if (!camera || !preview_feedback.record(frame.timestamp_ns, camera->feedback_rotation(),
+                if (!camera || !preview_feedback.record(frame_time, camera->feedback_rotation(),
                                                          camera->origin, camera->pivot_origin, camera->motion)) {
                     clear_preview("Pose unavailable");
                 } else if (!tracker.initialized() ||
-                           (frame.timestamp_ns-last_update_ns)*1e-9 > config.gimbal.timeout_seconds) {
+                           (frame_time-last_update_ns)*1e-9 > config.gimbal.timeout_seconds) {
                     preview = {};
                     preview_generator.reset();
                     preview_status = "Waiting for fresh target";
                 } else if (associated) {
-                    preview_generator.observe_center(tracker, frame.timestamp_ns);
+                    preview_generator.observe_center(tracker, frame_time);
                 }
             }
             // 显示刷新独立限频。两次刷新之间的帧仍参与检测和跟踪。
@@ -443,6 +425,15 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
                 const cv::Mat suffix = has_prediction ? cv::Mat{} : not_tracking;
                 const auto model_status = common_status + detail + (camera ? "" : "  Pose unavailable");
                 ekf::draw_status(overlay, model_status, config.style, suffix);
+                if (!config.gimbal.enabled && frame.gimbal_pose) {
+                    const auto& [w, x, y, z] = frame.gimbal_pose->orientation_wxyz;
+                    const double pitch = std::asin(std::clamp(2 * (w*y - z*x), -1.0, 1.0));
+                    const double yaw = std::atan2(2 * (w*z + x*y), 1 - 2 * (y*y + z*z));
+                    cv::putText(overlay, cv::format("IMU  Pitch %+.2f deg   Yaw %+.2f deg",
+                                                   pitch * 180 / CV_PI, yaw * 180 / CV_PI),
+                                {16, overlay.rows - 20}, cv::FONT_HERSHEY_SIMPLEX, 0.7,
+                                {255, 255, 255}, 2, cv::LINE_AA);
+                }
                 if (!config.single_window) {
                     ekf::draw_armor_detections(bgr, detections, config.style);
                     ekf::draw_status(bgr, common_status, config.style);
@@ -450,11 +441,11 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
                 }
 
                 if (config.reference_preview && preview_feedback.ready() && has_prediction &&
-                    (frame.timestamp_ns-last_update_ns)*1e-9 <= config.gimbal.timeout_seconds) {
+                    (frame_time-last_update_ns)*1e-9 <= config.gimbal.timeout_seconds) {
                     auto muzzle = preview_feedback.observer();
                     muzzle.position = camera->muzzle_origin.value_or(camera->origin);
                     const auto started = Clock::now();
-                    preview = preview_generator.preview(tracker, frame.timestamp_ns, muzzle,
+                    preview = preview_generator.preview(tracker, frame_time, muzzle,
                                                         preview_feedback.state().angle[0]);
                     preview.solve_ms = milliseconds(started);
                     preview.camera_origin = !camera->muzzle_origin;
@@ -494,7 +485,7 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
                         preview_csv << frame.timestamp_ns << ',' << displayed << ',' << preview.solve_ms
                                     << ',' << i << ',';
                         if (point) {
-                            preview_csv << point->launch_ns << ',' << point->slot << ','
+                            preview_csv << (frame.timestamp_ns + (point->launch_ns - frame_time)) << ',' << point->slot << ','
                                         << point->reference.angle[0] << ',' << point->reference.angle[1]
                                         << ',' << point->flight_seconds << ',' << point->residual_m;
                         } else preview_csv << ",,,,,";

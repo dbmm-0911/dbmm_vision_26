@@ -20,6 +20,8 @@ struct CameraInputConfig {
     std::size_t serial_buffer_capacity = 64;
     std::chrono::milliseconds serial_max_age{50};
     std::size_t serial_send_buffer_capacity = 8;
+    // 同一事件的相机时间减去 IMU 时间，仅用于图像姿态匹配。
+    std::chrono::nanoseconds imu_to_camera_offset{};
 };
 
 // 同一反馈包中的原始测量值，保留下位机的单位和正方向。
@@ -30,6 +32,10 @@ struct GimbalMotion {
     float device_timestamp;
     std::uint64_t received_ns;
     std::uint64_t synchronized_ns = 0;
+    // 图像旋转实际对齐到的时刻。原始反馈为 0，沿用 synchronized_ns。
+    std::uint64_t orientation_ns = 0;
+    std::uint64_t interpolation_end_ns = 0;
+    std::uint64_t imu_query_ns = 0;  // 原始 IMU 时间轴上的查询时刻
 };
 
 struct CameraPose {
@@ -46,7 +52,8 @@ struct CameraFrame {
     double color_convert_ms = 0.0;
     double capture_wait_ms = 0.0;
     std::uint64_t sequence = 0;
-    // Unix 纳秒时间戳，对应主机相机取图时间。
+    std::chrono::steady_clock::time_point captured_at{};
+    // captured_at 对应的 Unix 纳秒时间戳，仅用于记录和展示。
     std::uint64_t timestamp_ns = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;

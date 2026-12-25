@@ -26,7 +26,7 @@ struct send_pose {
 };
 
 struct YuntaiPoseSenderConfig {
-    std::string device = "/dev/ttyUSB0";
+    std::string device = "/dev/ttyACM0";
     int baud = 115200;
     std::size_t buffer_capacity = 8;
 };

@@ -74,7 +74,7 @@ ctest --test-dir build --output-on-failure
 ```text
 迈德威视相机 → BGR 帧 ─┐
                        ├→ 检测 → PnP → 关联与跟踪 → MPC → 串口角度指令
-串口姿态 → 按取图时间匹配 ┘
+串口姿态 → 按采集时间对齐 ┘
 ```
 
 串口协议、缓冲和时间匹配见 [io/README.md](io/README.md)。相机 SDK 和设备说明见 [camera/README.md](camera/README.md)。

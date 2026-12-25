@@ -5,10 +5,11 @@ camera_input:
   width: 1280  # 相机图像宽度，像素。
   height: 1024  # 相机图像高度，像素。
   poll_interval_ms: 1  # 无新图像时的轮询间隔。
-  serial_device: "/dev/ttyUSB0"  # 云台反馈与控制共用串口。
+  serial_device: "/dev/ttyACM0"  # 云台反馈与控制共用串口。
   serial_baud: 115200  # 115200、8N1、无流控。
   serial_buffer_capacity: 64  # 姿态历史缓冲帧数。
   serial_send_buffer_capacity: 8  # 待发控制帧缓冲数。
+  imu_to_camera_offset_ms: 0.0  # 同一事件的相机时间减 IMU 时间。相机晚 7 ms 填 7，早 3 ms 填 -3。
   serial_max_age_ms: 50  # 相机取图时允许的姿态最大年龄。
 
 detector:
@@ -59,8 +60,15 @@ camera:
   use_synchronized_pose: 1  # 使用相机取图时刻匹配的串口云台姿态。
   # 相机相对云台的安装外参。固定模式下云台位于原点、姿态为零。
   extrinsics:
-    translation_mm: [0.0, 0.0, 0.0]  # 从云台轴心到光心，按 X前、Y左、Z上，毫米。
-    rotation_deg: [0.0, 0.0, 0.0]  # [pitch, yaw, roll]，抬头为负、左转为正、绕前向轴右手为正。
+    # 来自实车手眼标定 gimbal_extrinsics_real(1).yaml。矩阵映射 OpenCV 光学系至云台 FLU 系。
+    optical_to_gimbal_rotation: !!opencv-matrix
+      rows: 3
+      cols: 3
+      dt: d
+      data: [-0.01928992705044051, 0.02943828024924083, 0.99938045126486030,
+             -0.99888158101901847, 0.04258998696269631, -0.02053485114295682,
+             -0.04316811109296677, -0.99865884097948299, 0.02858379817625301]
+    translation_mm: [79.59072759331177, -12.38931919623791, 22.71334540315728]  # 相机光心在云台 FLU 系中的坐标，毫米。
   min_normal_horizontal: 0.60  # 仅当板法向水平投影长度达到此阈值时才生成偏航角。调高可避免近垂直法向导致角度不稳定。
 
 tracker:
@@ -134,7 +142,7 @@ display:
   show_gimbal_mpc: 1  # 预览模式默认计算并叠加云台 MPC 轨迹，不发送指令。
   show_xyz_mpc: 0  # 显示 XYZ 三维 EKF 预测及 MPC 轨迹，20 Hz、预测 1 秒。
   single_window: 1  # 是否只显示模型叠加窗口，1 为单窗口，0 为检测/叠加/空白模型多窗口。单窗口可减少 GUI 绘制开销。
-  max_refresh_hz: 30  # 显示刷新上限，赫兹。0 表示每帧都刷新，设为正数可降低显示负载但画面更新率下降。
+  max_refresh_hz: 0  # 显示刷新上限，赫兹。0 表示每帧都刷新，设为正数可降低显示负载但画面更新率下降。
   width: 850  # 模型窗口宽度，显示像素。只改变窗口大小，不改变相机图像和投影坐标。
   height: 650  # 模型窗口高度，显示像素。与 width 一起调整窗口比例和观察尺寸。
   background_bgr: [0, 0, 0]  # 空白模型视图背景色，BGR 顺序，范围 0–255。
@@ -153,7 +161,7 @@ display:
 runtime:
   stage: "mpc_follow"
   frame_pipeline: 1  # 1：取帧和预处理、推理、跟踪和显示分阶段并行；0：串行
-  pipeline_max_fps: 60  # 推理启动频率上限，帧/秒。0 表示不限速；降低上限可控制负载，但会减少处理帧数。
+  pipeline_max_fps: 0  # 推理启动频率上限，帧/秒。0 表示不限速；降低上限可控制负载，但会减少处理帧数。
   frame_timeout_ms: 100  # 等待帧或流水线结果的最长时间，毫秒。缩短可更快轮询退出状态，过短会增加超时检查频率。
   status_interval_ms: 2000  # 没有收到帧时打印等待状态的间隔，毫秒。
   fps_interval_ms: 1000  # 重新计算并显示平均 FPS 的时间窗口，毫秒。调短响应更快但读数更易波动。

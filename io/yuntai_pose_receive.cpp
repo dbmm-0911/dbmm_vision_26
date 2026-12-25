@@ -29,10 +29,10 @@ float float_le(const std::uint8_t* p) {
 }
 
 std::optional<Hi229Pose> decode(const std::uint8_t* frame) {
-    if (frame[0] != Hi229Pose::head) return std::nullopt;
-    const std::span data(frame + 1, Hi229Pose::frame_size - 2);
-    const auto received_sum = frame[Hi229Pose::frame_size - 1];
-    if (yuntai_checksum(data) != received_sum) return std::nullopt;
+    if (float_le(frame) != Hi229Pose::head) return std::nullopt;
+    const std::span data(frame + 4, Hi229Pose::frame_size - 8);
+    const auto received_sum = float_le(frame + 44);
+    std::uint8_t sum = 170;
 
     std::array<float, 10> fields;
     const auto* payload = data.data();
@@ -41,11 +41,20 @@ std::optional<Hi229Pose> decode(const std::uint8_t* frame) {
         if (!std::isfinite(field)) return std::nullopt;
         payload += 4;
     }
+    // vofa.c: sum += (uint8_t)send_data[i], i=0..9；时间戳不参与。
+    // 实车固件将负值按 0 计入校验。非负值截断后取低 8 位。
+    for (std::size_t i = 0; i < 9; ++i) {
+        if (fields[i] < 0.0f) continue;
+        const int value = static_cast<int>(std::fmod(std::trunc(fields[i]), 256.0f));
+        sum = static_cast<std::uint8_t>(static_cast<int>(sum) + value);
+    }
+    if (!std::isfinite(received_sum) || float(sum) != received_sum)
+        return std::nullopt;
     // 三组测量值均按 pitch、yaw、roll 排列。
     return Hi229Pose{
-        .olj_pitch = fields[0], .olj_yaw = fields[1], .olj_roll = fields[2],
-        .jsd_pitch = fields[3], .jsd_yaw = fields[4], .jsd_roll = fields[5],
-        .a_pitch = fields[6], .a_yaw = fields[7], .a_roll = fields[8],
+        .olj_pitch = fields[0], .olj_yaw = fields[2], .olj_roll = fields[1],
+        .jsd_pitch = fields[3], .jsd_yaw = fields[5], .jsd_roll = fields[4],
+        .a_pitch = fields[6], .a_yaw = fields[8], .a_roll = fields[7],
         .timestamp = fields[9]};
 }
 
@@ -181,17 +190,33 @@ bool Hi229Serial::read_pose(Hi229Pose& pose, int timeout_ms) {
 
 std::optional<Hi229Pose> Hi229Serial::pose_at(Clock::time_point capture,
                                               std::chrono::nanoseconds max_age) const {
+    const auto pair = bracket_at(capture, max_age);
+    return pair ? std::optional{pair->before} : std::nullopt;
+}
+
+std::optional<Hi229Serial::Bracket> Hi229Serial::bracket_at(
+    Clock::time_point capture, std::chrono::nanoseconds max_age) const {
     if (max_age < std::chrono::nanoseconds::zero()) return std::nullopt;
     const auto capture_ns = steady_ns(capture);
     const auto max_age_ns = static_cast<std::uint64_t>(max_age.count());
     const std::lock_guard lock(mutex_);
     if (!port_->current(session_.lock())) return std::nullopt;
     const auto retained = std::min<std::uint64_t>(written_, history_.size());
+    std::optional<Hi229Pose> after;
     for (std::uint64_t i = 1; i <= retained; ++i) {
         const auto& sample = history_[(written_ - i) % history_.size()];
-        if (sample.synchronized_ns > capture_ns) continue;
+        if (sample.synchronized_ns > capture_ns) {
+            if (sample.synchronized_ns - capture_ns <= max_age_ns) after = sample;
+            continue;
+        }
         if (capture_ns - sample.synchronized_ns > max_age_ns) break;
-        return sample;
+        // 不跨设备时间回退、重启或过大的采样间隔插值。
+        if (after && (sample.synchronized_ns == capture_ns ||
+                      after->timestamp <= sample.timestamp ||
+                      after->timestamp - sample.timestamp >= 250 ||
+                      after->synchronized_ns - sample.synchronized_ns > max_age_ns))
+            after.reset();
+        return Bracket{sample, after};
     }
     return std::nullopt;
 }

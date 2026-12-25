@@ -17,14 +17,14 @@
 
 namespace io {
 
-// 单字节帧头、9 个测量值和时间戳（小端 float32）、单字节累加和。
+// 12 个小端 float32：帧头、9 个测量值、时间戳和校验和。
 struct Hi229Pose {
-    static constexpr std::uint8_t head = yuntai_head;
-    static constexpr std::size_t frame_size = 42;
+    static constexpr float head = 170.0f;
+    static constexpr std::size_t frame_size = 48;
 
     float olj_pitch = 0.0f;  // 度，抬头为负。
-    float olj_yaw = 0.0f;
-    float olj_roll = 0.0f;
+    float olj_yaw = 0.0f;  // 映射自下位机第三个角度字段。
+    float olj_roll = 0.0f; // 映射自下位机第二个角度字段。
     float jsd_pitch = 0.0f;
     float jsd_yaw = 0.0f;
     float jsd_roll = 0.0f;
@@ -40,7 +40,7 @@ struct Hi229Pose {
 };
 
 struct Hi229SerialConfig {
-    std::string device = "/dev/ttyUSB0";
+    std::string device = "/dev/ttyACM0";
     int baud = 115200;
     std::size_t buffer_capacity = 64;
 };
@@ -57,6 +57,13 @@ public:
 
     // 顺序消费未读帧。缓冲满时覆盖最早的数据。0 表示不等待，负数表示一直等待。
     bool read_pose(Hi229Pose& pose, int timeout_ms = 100);
+
+    struct Bracket {
+        Hi229Pose before;
+        std::optional<Hi229Pose> after;
+    };
+    std::optional<Bracket> bracket_at(Clock::time_point capture,
+                                      std::chrono::nanoseconds max_age) const;
 
     // 非阻塞查询取图时刻之前（含该时刻）的最新姿态，与 read_pose 的读指针独立。
     std::optional<Hi229Pose> pose_at(Clock::time_point capture,

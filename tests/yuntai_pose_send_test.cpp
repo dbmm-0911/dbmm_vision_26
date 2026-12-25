@@ -116,9 +116,10 @@ void reconnect() {
         std::filesystem::create_symlink(terminal.device(), path);
         for (int i=0; i<100 && !port->acquire(); ++i) std::this_thread::sleep_for(10ms);
         check(bool(port->acquire()), "reopen failed");
-        std::array<std::uint8_t, 42> frame{0xaa};
-        frame.back() = 0xaa;
-        check(::write(terminal.master, frame.data(), frame.size()) == 42, "feedback write");
+        std::array<std::uint8_t, io::Hi229Pose::frame_size> frame{0, 0, 0x2a, 0x43};
+        frame[46] = 0x2a;  // checksum = 170.0f
+        frame[47] = 0x43;
+        check(::write(terminal.master, frame.data(), frame.size()) == ssize_t(frame.size()), "feedback write");
         io::Hi229Pose pose;
         check(receiver.read_pose(pose, 500), "feedback after reconnect");
         check(pose.synchronized_ns == pose.received_ns, "stale time anchor");
@@ -142,11 +143,12 @@ void duplex() {
     io::Hi229Serial receiver(serial, 64);
     io::YuntaiPoseSender sender(serial, 8);
     serial.reset();
-    std::array<std::uint8_t, 42> feedback{0xaa};
-    feedback[39] = 0x88;  // timestamp = 17.0f
-    feedback[40] = 0x41;
-    feedback[41] = 0x73;
-    check(::write(port.master, feedback.data(), feedback.size()) == 42, "write feedback");
+    std::array<std::uint8_t, io::Hi229Pose::frame_size> feedback{0, 0, 0x2a, 0x43};
+    feedback[42] = 0x88;  // timestamp = 17.0f
+    feedback[43] = 0x41;
+    feedback[46] = 0x2a;  // checksum = 170.0f，时间戳不参与
+    feedback[47] = 0x43;
+    check(::write(port.master, feedback.data(), feedback.size()) == ssize_t(feedback.size()), "write feedback");
     check(sender.send({.olj_yaw = 23}), "enqueue with receiver active");
     io::Hi229Pose pose;
     check(receiver.read_pose(pose, 500) && pose.timestamp == 17, "feedback lost during send");

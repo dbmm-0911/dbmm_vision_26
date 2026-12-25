@@ -105,6 +105,11 @@ add_executable(mindvision_capture camera/capture.cpp)
 target_include_directories(mindvision_capture PRIVATE "${MVSDK_INCLUDE_DIR}" ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(mindvision_capture PRIVATE "${MVSDK_LIBRARY}" ${OpenCV_LIBS})
 
+foreach(camera_target imca_camera mindvision_capture)
+    target_compile_definitions(${camera_target} PRIVATE
+        IMCA_CAMERA_CONFIG_PATH="${PROJECT_SOURCE_DIR}/camera/mind_camera.cfg")
+endforeach()
+
 add_executable(camera_projection_test EXCLUDE_FROM_ALL tests/camera_projection_test.cpp)
 target_link_libraries(camera_projection_test PRIVATE imca_vision_core)
 

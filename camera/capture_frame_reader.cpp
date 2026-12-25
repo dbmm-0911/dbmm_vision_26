@@ -1,4 +1,5 @@
 #include "camera_frame_reader.hpp"
+#include "pose_alignment.hpp"
 #include "yuntai_pose_receive.hpp"
 #include "yuntai_pose_send.hpp"
 
@@ -37,6 +38,8 @@ CameraFrameReader::CameraFrameReader(const CameraInputConfig& config, bool enabl
     if (count == 0) throw std::runtime_error("No MindVision camera found");
     require_sdk(CameraInit(&devices[0], -1, -1, &camera_), "CameraInit");
     try {
+        char parameter_file[] = IMCA_CAMERA_CONFIG_PATH;
+        require_sdk(CameraReadParameterFromFile(camera_, parameter_file), "CameraReadParameterFromFile");
         require_sdk(CameraSetIspOutFormat(camera_, CAMERA_MEDIA_TYPE_BGR8), "CameraSetIspOutFormat");
         require_sdk(CameraPlay(camera_), "CameraPlay");
     } catch (...) {
@@ -57,9 +60,11 @@ bool CameraFrameReader::try_get_frame(CameraFrame& frame) {
     const auto acquisition_started = Clock::now();
     if (CameraGetImageBuffer(camera_, &info, &raw, 100) != CAMERA_STATUS_SUCCESS) return false;
     frame.processing_started = Clock::now();
+    const auto wall = std::chrono::system_clock::now();
+    frame.captured_at = capture_clock_.map(info.uiTimeStamp, frame.processing_started);
     frame.capture_wait_ms = std::chrono::duration<double,std::milli>(frame.processing_started-acquisition_started).count();
     frame.timestamp_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
+        wall.time_since_epoch() - (frame.processing_started - frame.captured_at)).count());
     frame.sequence = ++sequence_;
     frame.width = info.iWidth;
     frame.height = info.iHeight;
@@ -83,14 +88,26 @@ bool CameraFrameReader::try_get_frame(CameraFrame& frame) {
     frame.camera_pose.reset();
     frame.muzzle_pose.reset();
     frame.motion.reset();
-    // IMU 与相机刚性连接。按取图时刻匹配同步后的姿态。
-    if (const auto pose = imu_->pose_at(frame.processing_started, config_.serial_max_age)) {
-        frame.camera_pose = CameraPose{frame.sequence, frame.timestamp_ns, {}, pose->orientation_wxyz()};
+    // IMU 与相机刚性连接。转换后查询历史，利用转换期间到达的后样本。
+    // T_camera = T_imu + offset。只移动查询时刻，保留原始串口历史和实时反馈。
+    const auto query = frame.captured_at - config_.imu_to_camera_offset;
+    if (query <= Clock::time_point{}) return true;
+    if (const auto samples = imu_->bracket_at(query, config_.serial_max_age)) {
+        const auto& pose = samples->before;
+        const auto aligned = aligned_orientation(*samples, query);
+        const auto query_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            query.time_since_epoch()).count();
+        // 仅将对齐后的旋转时间转回相机轴，保留外推上限造成的残差。
+        const auto orientation_ns = static_cast<std::int64_t>(aligned.time_ns)
+                                  + config_.imu_to_camera_offset.count();
+        if (orientation_ns <= 0) return true;
+        frame.camera_pose = CameraPose{frame.sequence, frame.timestamp_ns, {}, aligned.rotation};
         frame.gimbal_pose = frame.camera_pose;
         frame.motion = GimbalMotion{
-            {pose->jsd_pitch, pose->jsd_yaw, pose->jsd_roll},
-            {pose->a_pitch, pose->a_yaw, pose->a_roll},
-            pose->timestamp, pose->received_ns, pose->synchronized_ns};
+            {pose.jsd_pitch, pose.jsd_yaw, pose.jsd_roll},
+            {pose.a_pitch, pose.a_yaw, pose.a_roll},
+            pose.timestamp, pose.received_ns, pose.synchronized_ns, static_cast<std::uint64_t>(orientation_ns),
+            samples->after ? samples->after->synchronized_ns : 0, static_cast<std::uint64_t>(query_ns)};
         frame.axis_origin = CameraPose{frame.sequence, frame.timestamp_ns, {}, {1.0, 0.0, 0.0, 0.0}};
     }
     return true;

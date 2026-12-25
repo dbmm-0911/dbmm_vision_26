@@ -36,6 +36,8 @@ int main(int argc, char** argv) {
 
     CameraHandle camera = 0;
     check(CameraInit(&devices[requested_index], -1, -1, &camera), "CameraInit");
+    char parameter_file[] = IMCA_CAMERA_CONFIG_PATH;
+    check(CameraReadParameterFromFile(camera, parameter_file), "CameraReadParameterFromFile");
     tSdkCameraCapbility capability{};
     check(CameraGetCapability(camera, &capability), "CameraGetCapability");
     CameraSetIspOutFormat(camera, CAMERA_MEDIA_TYPE_BGR8);

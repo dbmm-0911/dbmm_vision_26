@@ -1,5 +1,6 @@
 #include "control_scheduler.hpp"
 #include "camera_frame_reader.hpp"
+#include "pose_alignment.hpp"
 
 #include <CameraApi.h>
 
@@ -77,7 +78,38 @@ struct Terminal {
     }
 };
 
-void run(const char* path) {
+void alignment() {
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point t{1s};
+    ekf::CaptureClock clock;
+    check(clock.map(UINT32_MAX - 49, t) == t, "initial camera anchor");
+    check(clock.map(50, t + 18ms) == t + 10ms + 5us, "wrap or late SDK arrival");
+    check(clock.map(150, t + 20ms) == t + 20ms, "future capture");
+    check(clock.map(1, t + 30ms) == t + 30ms, "camera reset");
+    check(clock.map(1, t + 40ms) == t + 40ms, "frozen hardware clock");
+    check(clock.map(101, t + 1s) == t + 1s, "camera discontinuity");
+
+    io::Hi229Pose a, b;
+    a.synchronized_ns = 1'000'000'000;
+    b.synchronized_ns = a.synchronized_ns + 10'000'000;
+    a.olj_yaw = 179;
+    b.olj_yaw = -179;
+    const auto mid = ekf::aligned_orientation({a, b}, t + 5ms);
+    check(std::abs(std::abs(mid.rotation[3]) - 1) < 1e-10, "yaw interpolation took long arc");
+    check(mid.time_ns == 1'005'000'000, "interpolated orientation time");
+    check(ekf::aligned_orientation({a, std::nullopt}, t + 40ms).time_ns == 1'005'000'000,
+          "extrapolation reported wrong timestamp");
+    a.olj_yaw = 0;
+    a.jsd_yaw = 200;
+    const auto yaw = [&](auto elapsed) {
+        const auto q = ekf::aligned_orientation({a, std::nullopt}, t + elapsed);
+        return 2 * std::atan2(q.rotation[3], q.rotation[0]) * degrees;
+    };
+    check(std::abs(yaw(2ms) - .4) < 1e-6 && std::abs(yaw(40ms) - 1) < 1e-6,
+          "unbounded or incorrect extrapolation");
+}
+
+void run(const char* path, std::chrono::nanoseconds offset) {
     Terminal port;
     auto config = ekf::load_config(path);
     config.camera_input.width = config.camera_input.height = 1; // Mock SDK frame size
@@ -90,20 +122,39 @@ void run(const char* path) {
         check(refused && !port.readable(10), "preview sent a command");
     }
 
+    config.camera_input.imu_to_camera_offset = offset;
     ekf::CameraFrameReader reader(config.camera_input, true);
     reader.command_gimbal(0, {}, -1);
     check(!port.readable(10), "startup sent a zero angle");
     // 反馈为抬头 10 度、yaw +25 度。
-    std::array<std::uint8_t, 42> feedback{
-        0xaa, 0, 0, 0x20, 0xc1, 0, 0, 0xc8, 0x41, 0, 0, 0, 0};
-    feedback[41] = 0x94;
-    check(::write(port.master, feedback.data(), feedback.size()) == 42, "write feedback");
+    std::array<std::uint8_t, io::Hi229Pose::frame_size> feedback{
+        0, 0, 0x2a, 0x43, 0, 0, 0x20, 0xc1, 0, 0, 0xc8, 0x41};
+    feedback[46] = 0x39;  // checksum = 185.0f
+    feedback[47] = 0x43;
+    check(::write(port.master, feedback.data(), feedback.size()) == ssize_t(feedback.size()), "write feedback");
     ekf::CameraFrame frame;
     const auto deadline = std::chrono::steady_clock::now() + 500ms;
     while (!frame.camera_pose) {
         check(std::chrono::steady_clock::now() < deadline, "feedback not synchronized");
         std::this_thread::sleep_for(1ms);
         check(reader.try_get_frame(frame), "mock capture");
+    }
+    check(frame.processing_started == frame.captured_at, "camera master shifted");
+    const auto capture_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        frame.captured_at.time_since_epoch()).count();
+    check(frame.motion && frame.motion->received_ns == frame.motion->synchronized_ns &&
+          static_cast<std::int64_t>(frame.motion->imu_query_ns) + offset.count() == capture_ns &&
+          frame.motion->synchronized_ns <= frame.motion->imu_query_ns, "signed IMU offset");
+    const auto latest = reader.latest_feedback();
+    check(latest && latest->motion && latest->motion->synchronized_ns == frame.motion->received_ns &&
+          !latest->motion->orientation_ns, "offset leaked into live feedback");
+    const auto& m = *frame.motion;
+    const auto residual = m.imu_query_ns - m.synchronized_ns;
+    const auto held = residual > 5'000'000 ? residual - 5'000'000 : 0;
+    check(m.orientation_ns + held == capture_ns, "orientation not mapped back to camera axis");
+    if (offset < 0ns) {
+        check(held > 0, "negative offset should exercise extrapolation limit");
+        return;
     }
     ekf::ObservationFrame observation(config.camera);
     const auto camera = observation.camera_transform(frame);
@@ -150,7 +201,9 @@ void run(const char* path) {
 int main(int argc, char** argv) {
     try {
         check(argc == 2, "expected config path");
-        run(argv[1]);
+        alignment();
+        run(argv[1], -7500us);
+        run(argv[1], 2500us);
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

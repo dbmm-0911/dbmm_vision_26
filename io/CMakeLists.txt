@@ -13,8 +13,14 @@ target_link_libraries(hi229_serial PUBLIC Threads::Threads)
 add_executable(yuntai_pose_receive yuntai_pose_receive_main.cpp)
 target_link_libraries(yuntai_pose_receive PRIVATE hi229_serial)
 
+find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui PATHS /usr/lib/x86_64-linux-gnu/cmake/opencv4 NO_DEFAULT_PATH)
+add_executable(yuntai_pose_plot yuntai_pose_plot.cpp)
+target_link_libraries(yuntai_pose_plot PRIVATE hi229_serial ${OpenCV_LIBS})
+target_include_directories(yuntai_pose_plot PRIVATE ${OpenCV_INCLUDE_DIRS})
+
 add_executable(yuntai_pose_send yuntai_pose_send_main.cpp)
 target_link_libraries(yuntai_pose_send PRIVATE hi229_serial)
+
 
 if(BUILD_TESTING)
     add_executable(hi229_serial_test ../tests/hi229_serial_test.cpp)

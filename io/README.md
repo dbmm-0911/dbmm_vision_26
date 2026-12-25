@@ -8,12 +8,12 @@
 | --- | --- | --- |
 | 数据方向 | 下位机 → 视觉主机 | 视觉主机 → 下位机 |
 | C++ 接口 | [`io::Hi229Serial`](yuntai_pose_receive.hpp) | [`io::YuntaiPoseSender`](yuntai_pose_send.hpp) |
-| 一帧 | 42 字节，含 10 个 float32 | 10 字节，含 pitch 和 yaw |
+| 一帧 | 48 字节，含 12 个 float32 | 10 字节，含 pitch 和 yaw |
 | 默认缓冲 | 最近 64 帧，满时覆盖最早的历史帧 | 等待发送的 8 帧，满时覆盖最早的待发帧 |
 
 跟随模式以 `O_RDWR` [打开并配置串口](serial_port.cpp)，收发线程共享同一文件描述符，各自维护缓冲。STM32 USB 虚拟串口实测约每毫秒接收一帧。默认 MPC 控制周期为 50 ms（20 Hz）。
 
-两种帧均为 `AA | DATA | sum`，字段间无填充。帧头和校验和各占 1 字节。DATA 由小端 float32 组成。计算时从 `0xAA` 开始逐字节累加 DATA，取低 8 位，即 `sum = (0xAA + Σ DATA[i]) & 0xFF`。校验字节本身不参与计算。
+发送帧为 `AA | DATA | sum`，字段间无填充。帧头和校验和各占 1 字节。DATA 由小端 float32 组成。计算时从 `0xAA` 开始逐字节累加 DATA，取低 8 位，即 `sum = (0xAA + Σ DATA[i]) & 0xFF`。校验字节本身不参与计算。
 
 ## 只读查看三轴角度
 
@@ -42,14 +42,20 @@ cmake --build build --target yuntai_pose_receive -j
 
 ## RX · 下位机发给主机
 
-| 字节偏移 | 类型 | 反馈内容 |
-| --- | --- | --- |
-| 0 | uint8 | 固定帧头 `AA` |
-| 1、5、9 | float32 × 3 | `olj_pitch`、`olj_yaw`、`olj_roll`，单位为度 |
-| 13、17、21 | float32 × 3 | `jsd_pitch`、`jsd_yaw`、`jsd_roll` |
-| 25、29、33 | float32 × 3 | `a_pitch`、`a_yaw`、`a_roll` |
-| 37 | float32 | 下位机 `timestamp`，单位毫秒，保留浮点原值 |
-| 41 | uint8 | `sum`，覆盖帧头和偏移 1–40 的数据（含时间戳） |
+接收包为 48 字节，全部为小端 float32：
+
+| 偏移 | 内容 |
+| --- | --- |
+| 0 | head = 170.0f，字节 00 00 2A 43 |
+| 4、8、12 | pitch、yaw、roll 角度 |
+| 16、20、24 | pitch、yaw、roll 角速度 |
+| 28、32、36 | pitch、yaw、roll 角加速度 |
+| 40 | 发包时间，毫秒 |
+| 44 | float 校验和 |
+
+校验匹配下位机 vofa.c：仅对 send_data[0..9]（帧头和 9 个测量值）逐项截去小数、按 256 取模后累加，结果取低 8 位并存为 float32。send_data[10] 时间戳不参与校验。例如 170、1、-2.5、3.25、4、5、6、7、8、9 得到 211.0f。
+
+注意：下位机直接将负数或越界 float 转为 uint8_t 不具备可移植保证；上位机显式实现截断后模 256 的语义，需用目标固件实际数据验证。
 
 三组均按 **pitch、yaw、roll** 排列。同步姿态匹配成功时，控制线程通过 `ControlInput::camera.motion` 获取该包的三轴角速度、角加速度、设备时间戳和主机收包纳秒时间。控制报告的 `motion` 和帧记录的 `gimbal_motion` 保留下位机原值。角速度为 °/s，角加速度为 °/s²。双轴 MPC 按 [yaw, -pitch] 转成 rad/s 和 rad/s²（下位机抬头为负），用限幅后的角加速度从同步后的姿态时刻外推角度和角速度到控制时刻，再以此为初态求解。roll 仅记录。无运动数据时使用姿态差分估速、零加速度。
 
@@ -62,15 +68,22 @@ cmake --build build --target yuntai_pose_receive -j
 
 [串口配置](../yaml/imca_vision.yaml) 位于 `camera_input` 段。收发共用 `serial_device` 和 `serial_baud`。接收历史 `serial_buffer_capacity` 默认 64 帧，发送队列 `serial_send_buffer_capacity` 默认 8 帧，匹配时限 `serial_max_age_ms` 默认 50 ms。
 
-相机 SDK 返回图像时记录 `frame.processing_started`。若该时刻为 T，相机选用 **[T − 50 ms, T]** 内同步时间最新的姿态。图像转换期间到达的反馈若同步时间不晚于 T，也可用于本帧。无匹配时仍交付图像，该帧的相机和云台位姿为空。
+相机、姿态和 EKF 共用 `steady_clock`。SDK 返回图像时记录 `processing_started`。用 MindVision 的 `uiTimeStamp`（每格 100 μs）恢复帧间隔，允许 500 ppm 正向漂移，并以最早到达时间约束偏移。支持 32 位回绕，计数重复或时间差异常（至少 250 ms）时重新锚定到返回时刻。映射结果直接作为相机主时间 T，即 `captured_at`。EKF 按 T 的差值更新。图像的 Unix 时间用于记录和展示。
 
-主机以 `steady_clock` 作为相机匹配和 MPC 反馈的共同时间基准。帧记录保留以下三个时间。
+`imu_to_camera_offset_ms` 表示同一事件的相机时间减 IMU 时间，单位为毫秒，支持带符号小数，默认 0。相机晚 7 ms 填 7，早 3 ms 填 -3。匹配时用 Q = T − 偏移量查询原始 IMU 历史。偏移量只用于图像匹配，控制线程的实时反馈保持原时间。
+
+图像转换结束后，`bracket_at` 非阻塞查询 Q 两侧的样本。必须有不晚于 Q 且未过期的前样本。精确命中直接使用，有后样本且两包间距不超过匹配时限、设备时间连续时，按同步时间做四元数 SLERP。否则按前样本的三个欧拉角速度外推最多 5 ms，之后保持。无有效前样本时仍交付图像，但位姿为空。控制线程独立读取最新原始反馈。
+
+帧记录的 `capture_steady_ns` 为 T。以下字段位于 `gimbal_motion`，原始测量值取自前样本。
 
 - `device_timestamp` 是下位机发送的 float32 毫秒值。
 - `received_ns` 是主机读取完成的纳秒值，同一批帧共用。
 - `synchronized_ns` 是估算的姿态时间。以批内末帧为锚点，按下位机时间差还原帧间距。跨批选择较早的到达时间估计，允许每秒 500 微秒的正向漂移。设备时间回退、重复或与主机时间增量相差至少 250 ms 时重新锚定。同步结果保持非递减，且不晚于收包时刻。
+- `imu_query_ns` 是 IMU 时间轴上的 Q。
+- `orientation_ns` 是图像姿态实际对应的相机时间。它与 T 的差值表示受外推上限影响的剩余时间差。
+- `interpolation_end_ns` 是用于插值的后样本同步时间，未插值时为 0。
 
-单向反馈无法测出固定传输延迟。相机时间取 SDK 返回图像的时刻，可能晚于曝光时刻。图像的 Unix 时间不参与串口匹配。
+未设置新参数时，旧配置按 `camera_delay_ms - imu_delay_ms` 换算，仅保留相对偏移。相机相对真实曝光中心的固定延迟仍然存在。偏移为负时，Q 可能晚于最新收到的样本，超过 5 ms 的外推部分不会得到补偿，可用 `capture_steady_ns - orientation_ns` 检查残差。改变曝光、分辨率、串口波特率或固件后应复查。
 
 ## TX · 主机发给下位机
 
@@ -106,7 +119,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-- [接收测试](../tests/hi229_serial_test.cpp) 覆盖反馈帧的全部 41 个拆分位置、连续帧、校验错误、异常值、错位恢复、缓冲覆盖、时间匹配和四元数转换。
+- [接收测试](../tests/hi229_serial_test.cpp) 覆盖反馈帧的全部 47 个拆分位置、连续帧、校验错误、异常值、错位恢复、缓冲覆盖、时间匹配和四元数转换。
 - [发送测试](../tests/yuntai_pose_send_test.cpp) 逐字节检查连续两帧共 20 字节，并覆盖串口参数、缓冲覆盖、同设备双向收发、断线和退出。暂停输出并向容量为 3 的队列提交 100 帧，恢复后应按顺序发出第 98、99、100 帧。
 
 ### 独立发送程序

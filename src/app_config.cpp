@@ -216,6 +216,14 @@ AppConfig load_config(const std::filesystem::path& path) {
         integer(camera_input, "serial_buffer_capacity", 1, 65536);
     config.camera_input.serial_send_buffer_capacity =
         integer(camera_input, "serial_send_buffer_capacity", 1, 65536);
+    // 旧配置仅保留延迟差。显式配置的相对偏移优先。
+    const auto old_delay = [&](const char* key) {
+        return camera_input[key].empty() ? 0.0 : scalar(camera_input, key, 0, 1000);
+    };
+    const double offset_ms = camera_input["imu_to_camera_offset_ms"].empty()
+        ? old_delay("camera_delay_ms") - old_delay("imu_delay_ms")
+        : scalar(camera_input, "imu_to_camera_offset_ms", -1000, 1000);
+    config.camera_input.imu_to_camera_offset = std::chrono::nanoseconds(std::llround(offset_ms * 1e6));
     config.camera_input.serial_max_age = milliseconds(camera_input, "serial_max_age_ms");
     config.detector = {
         {},
@@ -298,9 +306,20 @@ AppConfig load_config(const std::filesystem::path& path) {
     }
 
     const auto extrinsics = mapping(camera, "extrinsics");
+    cv::Matx33d optical_to_gimbal;
+    if (!extrinsics["optical_to_gimbal_rotation"].empty()) {
+        cv::Mat rotation;
+        extrinsics["optical_to_gimbal_rotation"] >> rotation;
+        if (rotation.rows != 3 || rotation.cols != 3 || rotation.channels() != 1 || !cv::checkRange(rotation))
+            invalid("optical_to_gimbal_rotation");
+        rotation.convertTo(rotation, CV_64F);
+        optical_to_gimbal = cv::Matx33d(rotation);
+    } else {
+        optical_to_gimbal = mount_rotation(vec<3>(extrinsics, "rotation_deg", -360, 360)) * kOpticalToForwardLeftUp;
+    }
     config.camera = {
         integer(camera, "use_synchronized_pose", 0, 1) != 0,
-        mount_rotation(vec<3>(extrinsics, "rotation_deg", -360, 360)) * kOpticalToForwardLeftUp,
+        optical_to_gimbal,
         vec<3>(extrinsics, "translation_mm") * 0.001,
         scalar(camera, "min_normal_horizontal", kPositive, 1)};
 

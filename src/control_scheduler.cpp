@@ -142,7 +142,11 @@ void ControlScheduler::run(std::stop_token token) {
                         const auto sample_ns = result.motion->synchronized_ns ? result.motion->synchronized_ns : result.motion->received_ns;
                         if (sample_ns > tick_ns)
                             throw std::invalid_argument("future serial feedback");
-                        feedback_age = (tick_ns-sample_ns)*1e-9;
+                        // 图像姿态可能已经插值或外推，避免再次补偿同一段时间。
+                        const auto orientation_ns = result.motion->orientation_ns;
+                        if (orientation_ns > tick_ns || (tick_ns-sample_ns)*1e-9 > config_.timeout_seconds)
+                            throw std::invalid_argument("invalid feedback age");
+                        feedback_age = (tick_ns-(orientation_ns ? orientation_ns : sample_ns))*1e-9;
                     }
                     result.feedback=feedback.state(feedback_age);
 

@@ -1,0 +1,27 @@
+%YAML:1.0
+---
+# 实车云台外参文件（由 config/ekf_real.yaml 的 imu_sync.extrinsics_path 指定）。
+# 来源: config/gimbal_extrinsics_calibrated_2.33.yaml（gimbal_biaoding 自动手眼标定，PARK + 联合重投影 LM 精化）。
+# 标定验收摘要：
+#   - 有效帧: 22 (剔除 1) | 联合重投影 RMSE: 20.6888 px -> 2.3370 px (单帧最大 6.2936 px)
+#   - 静止标定板姿态一致性: mean=2.1492 deg, max=3.3940 deg | 原点标准差: [1.7851, 0.7407, 0.6697] mm
+#   - 相对理论零偏矩阵的安装偏角 mount_rpy_deg: [2.4751, -1.6380, -1.1771] deg
+#
+# 坐标系约定：
+#   - 云台本体系（FLU 右手系）：原点为云台 Yaw/Pitch 旋转中心，+X 朝前（枪口方向）、+Y 朝左、+Z 朝上。
+#   - 相机光学系（OpenCV 标准）：+x 朝右、+y 朝下、+z 朝前（沿光轴向外）。
+#   - 注意：camera_to_gimbal / muzzle_to_gimbal 内 mount_rpy_deg 与 3x3 旋转矩阵二选一，不可同时启用。
+
+camera_to_gimbal:
+  optical_to_gimbal_rotation: !!opencv-matrix
+    rows: 3
+    cols: 3
+    dt: d
+    data: [ -0.01928992705044051, 0.02943828024924083, 0.99938045126486030,
+            -0.99888158101901847, 0.04258998696269631, -0.02053485114295682,
+            -0.04316811109296677, -0.99865884097948299, 0.02858379817625301 ]
+  translation_m: [ 0.07959072759331177, -0.01238931919623791, 0.02271334540315728 ]  # 相机光心在云台 FLU 系中的坐标 [x, y, z]（m）
+
+muzzle_to_gimbal:
+  mount_rpy_deg: [ 0.0, 0.0, 0.0 ]  # 物理枪管相对云台 IMU 的安装偏角 [roll, pitch, yaw]（度），实弹校枪时微调此项。
+  translation_m: [ 0.0, 0.0, 0.0 ]  # 枪口原点在云台 FLU 本体系中的坐标 [x, y, z]（m），影响近距弹道高度差。

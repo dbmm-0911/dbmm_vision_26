@@ -1,6 +1,7 @@
 #include "yuntai_pose_receive.hpp"
 
 #include <array>
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -51,25 +52,22 @@ private:
 };
 
 // 独立列出线上字节，防止测试沿用解码器的字段布局或字节序错误。
-std::array<std::uint8_t, 42> packet(float timestamp) {
+std::array<std::uint8_t, Hi229Pose::frame_size> packet(float timestamp) {
     const auto bits = std::bit_cast<std::uint32_t>(timestamp);
-    std::array<std::uint8_t, 42> frame{0xaa,
+    std::array<std::uint8_t, Hi229Pose::frame_size> result{0, 0, 0x2a, 0x43,
             0, 0, 0x80, 0x3f, 0, 0, 0x20, 0xc0, 0, 0, 0x50, 0x40,
             0, 0, 0x80, 0x40, 0, 0, 0xa0, 0x40, 0, 0, 0xc0, 0x40,
             0, 0, 0xe0, 0x40, 0, 0, 0x00, 0x41, 0, 0, 0x10, 0x41,
             std::uint8_t(bits), std::uint8_t(bits >> 8),
             std::uint8_t(bits >> 16), std::uint8_t(bits >> 24)};
-    for (std::size_t i = 0; i < 41; ++i) frame.back() += frame[i];
-    return frame;
+    const auto sum = std::bit_cast<std::uint32_t>(211.0f);
+    for (int i = 0; i < 4; ++i) result[44+i] = std::uint8_t(sum >> (8*i));
+    return result;
 }
 
 void captured_frame() {
-    // STM32 实测载荷按新协议封装，逐个验证拆分点。
-    constexpr std::array<std::uint8_t, 42> frame{
-        0xaa, 0x8f, 0xc2, 0xf5, 0x3c, 0x9a, 0x99, 0xb9, 0x3f,
-        0x00, 0x00, 0x00, 0x00, 0x9a, 0x99, 0x99, 0x3e, 0x9a, 0x99, 0x99, 0x3e,
-        0xcd, 0xcc, 0xcc, 0xbd, 0xbc, 0x74, 0x93, 0xbc, 0xf4, 0xfd, 0x54, 0x3c,
-        0x3f, 0x35, 0x7e, 0x3f, 0x00, 0x86, 0xa3, 0x47, 0x2e};
+    // 新协议测试载荷，逐个验证全部 47 个拆分点。
+    const auto frame = packet(83724.0f);
     PseudoTerminal port;
     Hi229Serial serial({port.device()});
     Hi229Pose pose;
@@ -77,8 +75,8 @@ void captured_frame() {
         port.send(std::span(frame).first(i));
         check(!serial.read_pose(pose, 2), "incomplete STM32 frame");
         port.send(std::span(frame).subspan(i));
-        check(serial.read_pose(pose, 500) && pose.olj_pitch == 0.03f && pose.olj_yaw == 1.45f &&
-              pose.olj_roll == 0 && pose.timestamp == 83724.0f, "STM32 frame mismatch");
+        check(serial.read_pose(pose, 500) && pose.olj_pitch == 1.0f && pose.olj_yaw == -2.5f &&
+              pose.olj_roll == 3.25f && pose.timestamp == 83724.0f, "STM32 frame mismatch");
     }
 }
 
@@ -107,9 +105,10 @@ void framing() {
     check(!first.read_pose(pose, 0), "duplicate frame");
 
     auto bad = packet(12);
-    bad[35] = 0xc0;
-    bad[36] = 0x7f;  // a_roll = NaN
-    bad.back() += (0xc0 + 0x7f) - (0x10 + 0x41);
+    bad[38] = 0xc0;
+    bad[39] = 0x7f;  // a_roll = NaN
+    bad[46] = 0xc0;
+    bad[47] = 0x7f;  // NaN checksum
     a.send(bad);
     a.send(packet(std::numeric_limits<float>::infinity()));
     bad = packet(12);
@@ -154,6 +153,8 @@ void history() {
     check(serial.read_pose(pose, 500) && pose.timestamp == 0, "device timestamp rollover");
     check(!serial.pose_at(before, 1s), "matched a future sample");
     const auto prior = serial.pose_at(capture, 1s);
+    const auto reset = serial.bracket_at(capture, 1s);
+    check(reset && !reset->after, "interpolation across device reset");
     check(prior && prior->timestamp == 987654.5f, "later sample replaced capture-time pose");
     check(!serial.pose_at(Clock::now() + 1s, 50ms), "stale sample reused");
 
@@ -187,6 +188,12 @@ void synchronized_history() {
     check(serial.read_pose(first, 500) && serial.read_pose(last, 500), "missing timestamp batch");
     check(last.synchronized_ns - first.synchronized_ns == 5000000, "millisecond spacing lost");
     const Clock::time_point between{std::chrono::nanoseconds(last.synchronized_ns-1)};
+    const auto pair = serial.bracket_at(between, 5ms);
+    check(pair && pair->after && pair->before.timestamp == first.timestamp &&
+          pair->after->timestamp == last.timestamp, "missing interpolation bracket");
+    check(!serial.bracket_at(between, 4ms), "future-only match");
+    const auto gap = serial.bracket_at(between - 2ms, 4ms);
+    check(gap && !gap->after, "interpolation across oversized gap");
     const auto matched = serial.pose_at(between, 5ms);
     check(matched && matched->timestamp == first.timestamp, "wrong synchronized frame");
     check(!serial.pose_at(between, 4ms), "synchronized age ignored");

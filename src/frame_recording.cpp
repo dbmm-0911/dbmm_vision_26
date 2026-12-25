@@ -98,6 +98,8 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
         << "timestamp_ns" << std::to_string(frame.timestamp_ns) << "width" << int(frame.width) << "height" << int(frame.height)
         << "image" << (save_image?"frames/"+stem+".png":"") << "recording_mode" << (save_image?"png":"metadata_only") << "tracking_status" << r.tracking_status
         << "processing_finished_timestamp_ns" << std::to_string(r.processing_finished_timestamp_ns);
+    out << "capture_steady_ns" << std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        frame.captured_at.time_since_epoch()).count());
     pose(out,"axis_origin",frame.axis_origin);pose(out,"gimbal_pose",frame.gimbal_pose);pose(out,"camera_pose",frame.camera_pose);
     pose(out,"muzzle_pose",frame.muzzle_pose);
     if (frame.motion) {
@@ -106,7 +108,10 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
         const auto& a = motion.angular_acceleration;
         out << "gimbal_motion" << "{" << "device_timestamp" << motion.device_timestamp
             << "received_ns" << std::to_string(motion.received_ns)
-            << "synchronized_ns" << std::to_string(motion.synchronized_ns);
+            << "synchronized_ns" << std::to_string(motion.synchronized_ns)
+            << "imu_query_ns" << std::to_string(motion.imu_query_ns)
+            << "orientation_ns" << std::to_string(motion.orientation_ns)
+            << "interpolation_end_ns" << std::to_string(motion.interpolation_end_ns);
         array(out, "angular_velocity_pyr", std::array{v.pitch, v.yaw, v.roll});
         array(out, "angular_acceleration_pyr", std::array{a.pitch, a.yaw, a.roll});
         out << "}";

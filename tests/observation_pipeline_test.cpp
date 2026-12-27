@@ -12,6 +12,7 @@ void check(bool ok, const char* reason) {
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     auto config = ekf::load_config(argv[1]);
+    config.classifier.enabled = false;
     config.camera.use_synchronized_pose = true;
     config.camera.camera_offset_m = {};
     config.camera.optical_to_gimbal = ekf::kOpticalToForwardLeftUp;

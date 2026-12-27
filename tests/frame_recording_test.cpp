@@ -28,6 +28,12 @@ int main() {
         ekf::FrameRecorder recorder(root,root/"config.yaml");
         ekf::CameraFrame frame;
         frame.sequence=9007199254740993ULL;frame.timestamp_ns=1797328800123456789ULL;
+        frame.camera_ticks_100us=4294967295U;
+        frame.clock_reset_count=3;
+        frame.timestamp_regression_count=2;
+        frame.latest_imu_device_ms=5.5f;
+        frame.latest_imu_received_ns=9007199254740993ULL;
+        frame.latest_imu_mapped_ns=9007199254740991ULL;
         frame.width=8;frame.height=6;frame.bgr=cv::Mat(6,8,CV_8UC3,cv::Scalar(7,11,19));
         ekf::ProcessingRecord record;record.tracking_status="uninitialized";
         ekf::ArmorDetection d;d.confidence=.9f;d.keypoints={cv::Point2f{1,1},{1,4},{6,4},{6,1}};
@@ -38,6 +44,12 @@ int main() {
         const auto stem=ekf::frame_key(frame.sequence,frame.timestamp_ns);
         cv::FileStorage fs((recorder.directory()/"frames"/(stem+".json")).string(),cv::FileStorage::READ);
         check(fs["sequence"].string()=="9007199254740993");
+        check(fs["camera_ticks_100us"].string()=="4294967295" &&
+              fs["clock_reset_count"].string()=="3" && fs["timestamp_regression_count"].string()=="2");
+        check(!fs["sync_valid"].empty() && int(fs["sync_valid"])==0 && fs["gimbal_motion"].empty());
+        check(double(fs["latest_imu_device_ms"])==5.5 &&
+              fs["latest_imu_received_ns"].string()=="9007199254740993" &&
+              fs["latest_imu_mapped_ns"].string()=="9007199254740991");
         check(fs["timestamp_ns"].string()=="1797328800123456789");
         check(fs["raw_detections"].size()==1 && int(fs["pnp"][0]["accepted"])==0);
         check(fs["gimbal"]["aim"].size()==1);
@@ -50,12 +62,16 @@ int main() {
         {
             ekf::AsyncFrameRecorder async(root/"async", root/"config.yaml");
             const auto original=frame.bgr.clone();
+            frame.motion.emplace();
             async.write(frame,record);
+            frame.motion.reset();
             frame.bgr.setTo(cv::Scalar::all(0));
             async.preview_csv("1,2,3\n");
             async.screenshot("test.jpg",original);
             async.finish();
             async.finish();
+            cv::FileStorage saved_meta((async.directory()/"frames"/(stem+".json")).string(),cv::FileStorage::READ);
+            check(int(saved_meta["sync_valid"])==1 && !saved_meta["gimbal_motion"].empty());
             check(std::filesystem::exists(async.directory()/"preview.csv"));
             check(std::filesystem::exists(async.directory()/"test.jpg"));
             bool closed=false;

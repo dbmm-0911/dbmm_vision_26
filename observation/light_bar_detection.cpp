@@ -43,7 +43,7 @@ std::vector<ArmorDetection> detect_light_pairs(const cv::Mat& bgr,const LightBar
   if(std::all_of(d.keypoints.begin(),d.keypoints.end(),[&](auto p){return p.x>=1&&p.y>=1&&p.x<bgr.cols-1&&p.y<bgr.rows-1;}))candidates.push_back(d);
  }
  std::sort(candidates.begin(),candidates.end(),[](auto& a,auto& b){return a.confidence>b.confidence;});
- std::vector<ArmorDetection> result;for(auto& d:candidates){bool overlap=false;for(const auto& r:result){double intersection=(d.box&r.box).area();if(intersection/std::min(d.box.area(),r.box.area())>.5){overlap=true;break;}}if(!overlap)result.push_back(d);}
+ std::vector<ArmorDetection> result;for(auto& d:candidates){if(d.box.area()<=0)continue;bool overlap=false;for(const auto& r:result){double intersection=(d.box&r.box).area();if(intersection/std::max(1,std::min(d.box.area(),r.box.area()))>.5){overlap=true;break;}}if(!overlap)result.push_back(d);}
  return result;
 }
 }

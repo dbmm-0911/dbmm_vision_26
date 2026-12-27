@@ -1,5 +1,6 @@
 #pragma once
 
+#include "armor_classifier.hpp"
 #include "observation_frame.hpp"
 
 #include <optional>
@@ -19,6 +20,7 @@ struct ObservationResult {
     std::vector<PlateMeasurement> measurements;
     std::vector<PlateOutline> outlines;
     double refinement_ms = 0;
+    double classification_ms = 0;
     double pose_ms = 0;
 };
 
@@ -26,15 +28,25 @@ struct ObservationResult {
 class ObservationPipeline {
 public:
     explicit ObservationPipeline(const AppConfig& config);
+    ObservationPipeline(const AppConfig& config, ArmorClassifier::ClassifyFn custom_classifier);
     void reset();
 
-    // 原地精修 detections，输出缓冲由调用方复用。
+    // 原地精修与分类 detections，输出缓冲由调用方复用。
     void process(const CameraFrame& frame, std::vector<ArmorDetection>& detections,
                  const RobotTracker& tracker, double dt, ObservationResult& result,
+                 ObservationTrace* trace = nullptr);
+    void process(const CameraFrame& frame, std::vector<ArmorDetection>& detections,
+                 std::span<const PriorTrackerEntry> prior_trackers,
+                 const RobotTracker* yaw_support_tracker,
+                 double dt, ObservationResult& result,
                  ObservationTrace* trace = nullptr);
 
 private:
     LightBarConfig light_bar_;
+    ArmorClassifier classifier_;
+    ArmorClass fallback_target_class_ = ArmorClass::Unknown;
+    std::optional<double> default_mount_pitch_;
+    std::optional<double> outpost_mount_pitch_;
     PnPConfig calibration_;
     double prior_timeout_;
     ObservationFrame coordinates_;

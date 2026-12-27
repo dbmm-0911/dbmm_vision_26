@@ -13,7 +13,10 @@ camera_input:
   serial_max_age_ms: 50  # 相机取图时允许的姿态最大年龄。
 
 detector:
-  backend: "cuda"  # cuda 使用 TensorRT RTX，openvino 使用 CPU。
+  backend: "tradition"  # tradition 传统红/蓝灯条识别（遵循 light_bar.target_color），cuda 使用 TensorRT RTX，openvino 使用 CPU。
+  tradition_min_length_px: 20.0  # 传统后端最小灯条像素长度；远距离前哨站（>4.3m）可适当下调至 12–15。
+  tradition_min_value: 175  # 传统后端主提取 HSV-V 下限；降低相机曝光时可同步调低。
+  tradition_side_min_value: 75  # 传统后端侧视弱灯条局部重检 HSV-V 下限。
   cuda_engine_path: "../models/armor_yolo11n_pose_960_fp16_rtx.engine"  # 精度由 engine 决定。
   model_path: "../models/armor_yolo11n_pose_960_fp16.onnx"  # OpenVINO 的 ONNX 或 IR XML 文件。
   input_width: 960  # 模型输入宽度，像素。须与模型/引擎静态输入相符，增大通常提升小目标细节但增加推理耗时。
@@ -47,6 +50,30 @@ light_bar:
   spacing_ratio: [0.55, 1.80]  # 精修后两灯条中心距相对预测间距的最小/最大比例。
   length_ratio: [0.55, 1.80]  # 每根精修灯条长度相对其预测长度的最小/最大比例。
   displacement_limit: [0.60, 2.0]  # 单角点位移上限 = 较长预测灯条长度×0.35 + 2 像素。调小更信任网络角点，调大允许更多几何修正。
+
+classifier:
+  enabled: 1  # 已启用 LeNet5-focus.onnx（OpenCV DNN CPU 单板约 38 us，验证集准确率 99.46%）。
+  model_path: "../models/LeNet5-focus.onnx"  # 相对本配置文件，输入 [1,1,28,28] 灰度/255，输出 [1,11]=[obj, c0..c9]。
+  input_width: 28  # 分类器输入宽度（像素）。
+  input_height: 28  # 分类器输入高度（像素）。
+  grayscale: 1  # 1: 灰度单通道输入；0: 三通道 BGR/RGB 输入。
+  swap_rb: 0  # 三通道输入时是否交换 R/B 通道。
+  binarize: 0  # LeNet5-focus 使用原始灰度归一化，不做 Otsu 二值化。
+  pixel_scale: 0.00392156862745098  # 1/255。
+  mean: 0.0  # 缩放后减去的均值。
+  std_dev: 1.0  # 缩放并减均值后除以的标准差。
+  has_objectness: 1  # 首元素为目标存在 logit（sigmoid(z[0]) >= objectness_threshold 判为正样本）。
+  objectness_threshold: 0.50  # 目标存在概率阈值（等价于 z[0] >= 0）。
+  apply_softmax: 1  # 对后 10 维类别 logits 执行 Softmax。
+  light_bar_height_ratio: 2.0  # 透视映射灯条至 y∈[7,21]/28，与训练集保持一致。
+  horizontal_crop_ratio: 0.0  # 与训练集一致，保留灯条在左右边缘（x=0..28）。
+  warp_width: 28  # 透视展平宽度（像素）。
+  warp_height: 28  # 透视展平高度（像素）。
+  confidence_threshold: 0.50  # 低于此类别置信度的候选将被丢弃。
+  # 严格对应 LeNet5-focus 10 类输出下标 0..9：0 负样本, 1–5 车号, 6 老哨兵, 7 前哨站, 8 基地, 9 新哨兵。
+  labels: ["negative", "1", "2", "3", "4", "5", "guard", "outpost", "base", "guard"]
+  ignore_classes: ["negative"]  # 识别到这些类别时剔除（过滤非装甲板及不打目标）。
+  fallback_target_class: "unknown"  # 仅在 enabled: 0 时生效。
 
 pnp:
   width_m: 0.132  # 左右灯条检测端点的有效间距，单位为米。
@@ -92,6 +119,26 @@ tracker:
   min_radius_m: 0.05  # 允许的装甲板最小底盘半径，米。更新若使任一组半径低于此值将被拒绝。
   max_radius_m: 0.60  # 允许的装甲板最大底盘半径，米。应覆盖机器人真实尺寸及合理波动，过窄会拒绝滤波更新。
 
+tracker_outpost:
+  # RM 新版高低错落三板前哨站（工程图：Ø550、120° 均布、板面 75° 即法向下倾 -15°、三板高 1114/1216/1318 mm）。
+  # 俯视逆时针（+Z）顺序：0° 低板(-0.102m) → +120° 高板(+0.102m) → -120° 中板(0.0m)。
+  slot_groups: [0, 0, 0]
+  slot_azimuth_deg: [0.0, 120.0, -120.0]
+  slot_mount_pitch_deg: [-15.0, -15.0, -15.0]
+  slot_height_offset_m: [-0.102, 0.102, 0.0]
+  initial_slot: 0
+  geometry_mean: [0.275, 0.0, 0.0]  # 固定半径 0.275 m（Ø550 / 2），三板同半径同组，EKF 自动冻结半径不发散。
+  geometry_stddev: [0.010, 0.005, 0.005]
+  velocity_stddev: [0.02, 0.02, 0.02]  # 前哨站中心静止，压低平移先验速度/加速度与过程噪声。
+  acceleration_stddev: [0.02, 0.02, 0.02]
+  yaw_rate_stddev: [4.00, 1.00]
+  translation_jerk_density: [0.005, 0.005, 0.002]
+  yaw_jerk_density: 5.0  # 近似匀速旋转（官方 0.8π ≈ 2.513 rad/s）。
+  initial_tilt_stddev_deg: [3.0, 3.0]
+  tilt_noise_density: [0.0001, 0.0001]
+  min_radius_m: 0.20
+  max_radius_m: 0.35
+
 association:
   chi_square_limits: [11.345, 13.277, 15.086, 16.812, 18.475, 20.090, 21.666,
                       23.209, 24.725, 26.217, 27.688, 29.141, 30.578, 32.000,
@@ -125,7 +172,7 @@ gimbal:
 
   aim:
     plate_tracking: 1  # 预测命中时刻的装甲板，按朝向和切换惩罚选板。
-    ballistic: 1
+    ballistic: 0
     projectile_speed_mps: 25.0
     gravity_mps2: 9.81
     max_flight_seconds: 3.0
@@ -157,6 +204,34 @@ display:
   point_radius: 4  # 投影中心点半径，像素。调大能看清远处目标，也可能遮住细节。
   label_gap: 6  # 检测标签与轮廓之间的间隔，像素。
   projection_near_depth_m: 0.10  # 相机近裁剪面，米。小于此深度的轮廓部分不会投影，避免近相机处产生极端坐标。
+
+track_pool:
+  max_tracks: 4  # 多目标跟踪池上限（低算力 CPU 上同时最多维护 4 条独立 EKF 轨）。
+  confirm_hits: 3  # 新生轨连续命中 3 帧后转为 Confirmed，过滤单帧干扰/误分类。
+  tentative_timeout_s: 0.12  # 待确认轨失配超时（秒）。
+  coast_timeout_s: 0.20  # 已确认轨最大遮挡滑行时长（秒）。
+  max_match_position_error_m: 0.45  # 跨轨观测归属单板 3D 距离硬门限（米）。
+  spawn_cluster_distance_m: 0.70  # 未认领同类观测聚类起轨间距上限（米）。
+  duplicate_merge_distance_m: 0.22  # 同位重轨判重间距上限（米）。
+  duplicate_merge_frames: 2  # 连续重轨帧数达到后裁剪弱轨。
+  confirmed_cost_bonus: 1.5  # 观测归属时给予已确认轨的代价优先量。
+  primary_cost_bonus: 0.5  # 观测归属时给予当前主锁轨的代价优先量。
+
+decision:
+  # 默认固定采用前哨站绝对高优（OutpostPriority），前哨站彻底丢失后才切其他目标。
+  outpost_class_weight: 100.0  # 前哨站基础优先级权重。
+  default_class_weight: 15.0  # 非前哨站目标基础权重。
+  angle_weight: 8.0  # 相机光轴夹角余弦权重。
+  distance_weight: 5.0  # 距离反比权重。
+  phase_locked_weight: 3.0  # 锁相完成加分。
+  quality_weight: 2.0  # 观测与分类质量 EMA 权重。
+  coast_penalty_per_s: 15.0  # 滑行失配每秒扣分。
+  sticky_bonus: 6.0  # 在锁目标粘性加分，防止双目标边缘抖动。
+  switch_hold_seconds: 0.18  # 挑战者连续胜出达到该时长才切目标。
+  switch_cooldown_seconds: 0.30  # 主动切目标后冷却期（秒）。
+  acquire_coast_limit_s: 0.15  # 未锁相阶段最大遮挡滑行时长（秒）。
+  lock_coast_limit_s: 0.20  # 锁相阶段最大遮挡滑行时长（秒）。
+  occlusion_shield_s: 0.20  # 短遮挡期内禁止非更高优先级目标抢锁（秒）。
 
 runtime:
   stage: "mpc_follow"

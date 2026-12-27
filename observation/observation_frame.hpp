@@ -22,23 +22,33 @@ struct CameraTransform {
     cv::Matx33d feedback_rotation() const { return gimbal_rotation.value_or(rotation); }
 };
 
-/// 一帧内共享的姿态先验。只保留候选中心、平移和旋转，不复制跟踪协方差。
+/// 一帧内共享的姿态先验。支持多目标按类别隔离投影先验，只保留候选中心、平移和旋转。
 class PosePriors {
 public:
     PosePriors(const PnPConfig& config, const CameraTransform& camera,
-               const RobotTracker& tracker, double dt, bool predict);
+               const RobotTracker& tracker, double dt, bool predict,
+               std::optional<double> default_mount_pitch = std::nullopt,
+               std::optional<double> outpost_mount_pitch = std::nullopt);
+    PosePriors(const PnPConfig& config, const CameraTransform& camera,
+               std::span<const PriorTrackerEntry> trackers,
+               const RobotTracker* yaw_support_tracker,
+               double dt, bool predict,
+               std::optional<double> default_mount_pitch = std::nullopt,
+               std::optional<double> outpost_mount_pitch = std::nullopt);
     std::optional<ArmorPose> nearest(const ArmorDetection& detection) const;
-    const std::optional<YawConstraint>& yaw_constraint() const { return yaw_; }
+    std::optional<YawConstraint> yaw_constraint(ArmorClass cls = ArmorClass::Unknown) const;
 
 private:
     struct Candidate {
         cv::Point2d pixel;
         cv::Vec3d translation;
         cv::Vec3d rotation;
+        ArmorClass armor_class = ArmorClass::Unknown;
     };
-    std::array<Candidate, 4> candidates_;
-    std::size_t count_ = 0;
+    std::vector<Candidate> candidates_;
     std::optional<YawConstraint> yaw_;
+    std::optional<double> default_mount_pitch_;
+    std::optional<double> outpost_mount_pitch_;
 };
 
 /// 将 PnP 位姿转换为跟踪坐标系下的观测，并保存同步坐标系的参考原点。

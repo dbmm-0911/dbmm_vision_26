@@ -9,6 +9,7 @@
 
 #include <opencv2/core.hpp>
 
+#include "armor_class.hpp"
 #include "visual_style.hpp"
 
 namespace ekf {
@@ -28,6 +29,10 @@ struct ArmorDetection {
     std::array<cv::Point2f, 4> keypoints{};
     // 关键点置信度。默认构造时各项为 1，模型解码时会写入对应分数。
     std::array<float, 4> keypoint_confidence{1.0F, 1.0F, 1.0F, 1.0F};
+    // 轻量数字分类器输出；未启用分类器时保持 Unknown。
+    ArmorClass armor_class = ArmorClass::Unknown;
+    std::string class_label;
+    float class_confidence = 0.0F;
 };
 
 /// 灯条精修使用的 HSV 阈值、搜索范围和几何约束。
@@ -48,7 +53,7 @@ struct LightBarConfig {
     float fallback_confidence=.5F,fallback_keypoint_confidence=.9F;
 };
 
-enum class DetectorBackend { Cuda, OpenVino };
+enum class DetectorBackend { Cuda, OpenVino, Tradition };
 
 const char* detector_backend_name(DetectorBackend backend);
 
@@ -60,8 +65,11 @@ struct DetectorConfig {
     float confidence_threshold;
     float nms_threshold;
     LightBarConfig light_bar;
-    DetectorBackend backend = DetectorBackend::Cuda;
+    DetectorBackend backend = DetectorBackend::Tradition;
     std::string cuda_engine_path;
+    float tradition_min_length_px = 20.0F;
+    int tradition_min_value = 175;
+    int tradition_side_min_value = 75;
 };
 
 // Pure decoder shared by all inference backends. Confidence/point identity survives filtering and NMS.
@@ -77,7 +85,7 @@ struct DetectorTimings {
     double decode_ms = 0.0;
 };
 
-/// YOLO11 装甲板角点检测器，提供统一的输入预处理和原图坐标输出。
+/// 传统与 YOLO11 装甲板角点检测器，提供统一的输入预处理和原图坐标输出。
 class ArmorPoseDetector {
 public:
     /// 一帧的预处理缓冲与填边参数。每个并行处理中的帧持有自己的实例。

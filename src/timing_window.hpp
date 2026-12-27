@@ -17,7 +17,7 @@ namespace imca {
 enum TimingStage : std::size_t {
     FrameAcquire, ColorConvert, Letterbox, BlobCreate, SetInput, PreprocessTotal,
     PipelineQueue, ResultQueue, PreprocessOverlap, Inference, Decode,
-    KeypointRefinement, PoseEstimation, Tracking, Rendering, Display,
+    KeypointRefinement, Classification, PoseEstimation, Tracking, Rendering, Display,
     GuiEvents, PreRenderTotal, FrameTotal, FrameWithGui,
     CaptureToRead, CaptureToTracking, CaptureToGui, CaptureWait, TimingStageCount
 };
@@ -26,7 +26,7 @@ constexpr std::size_t kTimingWindow = 120;
 constexpr std::array<std::string_view, TimingStageCount> kTimingNames{
     "frame_acquire", "color_convert", "letterbox", "blob_create", "set_input", "preprocess_total",
     "pipeline_queue", "result_queue", "preprocess_overlap", "inference",
-    "decode_nms", "keypoint_refine", "pose_estimation", "tracking", "rendering",
+    "decode_nms", "keypoint_refine", "classification", "pose_estimation", "tracking", "rendering",
     "display", "gui_events", "pre_render_total", "frame_total", "frame_with_gui",
     "capture_to_read", "capture_to_tracking", "capture_to_gui", "capture_wait"};
 

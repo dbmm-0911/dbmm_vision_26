@@ -86,20 +86,41 @@ cv::Matx33d RobotTracker::tilt_rotation() const {
     return rotation_y(state_[kPitch]) * rotation_x(state_[kRoll]);
 }
 
-RobotTracker::RobotTracker(TrackerConfig config) : config_(config) {}
+RobotTracker::RobotTracker(TrackerConfig config) : config_(std::move(config)) {
+    if (config_.slots.empty() || config_.slots.size() > kMaxSlots ||
+        config_.initial_slot >= config_.slots.size()) {
+        throw std::invalid_argument("Invalid tracker slot configuration");
+    }
+}
 
 std::optional<PlateMatch> RobotTracker::initialize(
-    const std::vector<PlateMeasurement>& observations) {
+    const std::vector<PlateMeasurement>& observations,
+    std::optional<std::size_t> initial_slot_override,
+    std::optional<std::size_t> seed_observation_override) {
     // 优先使用有完整旋转的观测，按预设槽位反推初始底盘姿态。
+    const std::size_t slot_index = initial_slot_override.value_or(config_.initial_slot);
+    if (slot_index >= config_.slots.size()) {
+        throw std::invalid_argument("Invalid initial plate slot");
+    }
     std::optional<std::size_t> seed;
-    for (std::size_t i = 0; i < observations.size(); ++i) {
-        const auto& candidate = observations[i];
-        const bool full_pose = candidate.rotation.has_value();
-        if ((full_pose || candidate.yaw) &&
-            (!seed || full_pose > observations[*seed].rotation.has_value() ||
-             (full_pose == observations[*seed].rotation.has_value() &&
-              candidate.quality > observations[*seed].quality))) {
-            seed = i;
+    if (seed_observation_override) {
+        if (*seed_observation_override >= observations.size()) {
+            throw std::invalid_argument("Invalid seed observation index");
+        }
+        const auto& candidate = observations[*seed_observation_override];
+        if (candidate.rotation.has_value() || candidate.yaw) {
+            seed = *seed_observation_override;
+        }
+    } else {
+        for (std::size_t i = 0; i < observations.size(); ++i) {
+            const auto& candidate = observations[i];
+            const bool full_pose = candidate.rotation.has_value();
+            if ((full_pose || candidate.yaw) &&
+                (!seed || full_pose > observations[*seed].rotation.has_value() ||
+                 (full_pose == observations[*seed].rotation.has_value() &&
+                  candidate.quality > observations[*seed].quality))) {
+                seed = i;
+            }
         }
     }
     if (!seed) {
@@ -107,7 +128,7 @@ std::optional<PlateMatch> RobotTracker::initialize(
     }
     const auto& first = observations[*seed];
 
-    const auto& slot = config_.slots[config_.initial_slot];
+    const auto& slot = config_.slots[slot_index];
     state_.setZero();
     bool full_pose = false;
     if (first.rotation) {
@@ -132,9 +153,10 @@ std::optional<PlateMatch> RobotTracker::initialize(
     const auto axes = attitude_axes(state_[kPitch], tilt);
     const double alpha = state_[kYaw] + slot.azimuth;
     const cv::Vec3d radial = tilt * cv::Vec3d(std::cos(alpha), std::sin(alpha), 0);
+    const cv::Vec3d up = tilt * cv::Vec3d(0, 0, 1);
     const double radius = config_.geometry_mean[0] + slot.group * config_.geometry_mean[1];
-    const cv::Vec3d offset = radius * radial;
-    // 从实测板中心扣除槽位径向偏移。初始化板所在组定义几何高度的参照。
+    const cv::Vec3d offset = radius * radial + slot.height_offset * up;
+    // 从实测板中心扣除槽位径向与固定高度偏移。初始化板所在组定义几何高度的参照。
     const cv::Vec3d center = first.center - offset;
     for (int i = 0; i < 3; ++i) {
         state_[i] = center[i];
@@ -176,7 +198,7 @@ std::optional<PlateMatch> RobotTracker::initialize(
     covariance_ = from_measurement * independent * from_measurement.transpose();
     height_group_ = slot.group;
     record_tilt_sample(full_pose);
-    return PlateMatch{*seed, config_.initial_slot};
+    return PlateMatch{*seed, slot_index};
 }
 
 RobotCovariance RobotTracker::transition(double seconds) const { return robot_transition(seconds); }
@@ -278,9 +300,9 @@ PredictedPlate robot_plate_model(const TrackerConfig& config, const RobotState& 
     const cv::Vec3d radial = body * cv::Vec3d(std::cos(slot.azimuth), std::sin(slot.azimuth), 0);
     const cv::Vec3d up = body * cv::Vec3d(0, 0, 1);
     const double radius = state[kRadius] + slot.group * state[kRadius + 1];
-    // 高度沿倾斜后的底盘上方向计算。初始化所在组的高度偏移为零。
+    // 高度沿倾斜后的底盘上方向计算。固定槽位高度偏移叠加组间相对高度差。
     const int relative_group = slot.group - reference_height_group;
-    const cv::Vec3d offset = radius * radial + relative_group * state[kRadius + 2] * up;
+    const cv::Vec3d offset = radius * radial + (slot.height_offset + relative_group * state[kRadius + 2]) * up;
     const cv::Vec3d center = cv::Vec3d(state[0], state[1], state[2]) + offset;
 
     // 姿态雅可比使用跟踪坐标系下的微小旋转，与联合创新的旋转向量一致。
@@ -313,6 +335,15 @@ RobotTracker RobotTracker::stationary_center_forecast() const {
     return forecast;
 }
 
+RobotTracker RobotTracker::single_slot_view(std::size_t slot_index) const {
+    if (!initialized() || slot_index >= config_.slots.size()) {
+        throw std::invalid_argument("Invalid single-slot view request");
+    }
+    auto view = *this;
+    view.restricted_slot_ = slot_index;
+    return view;
+}
+
 // Position-only evaluation for iterative queries. Avoid constructing a full
 // transition matrix, attitude Jacobian and covariance for every trial time.
 cv::Vec3d RobotTracker::predicted_plate_center(std::size_t index,double t) const {
@@ -323,7 +354,7 @@ cv::Vec3d RobotTracker::predicted_plate_center(std::size_t index,double t) const
     const double az=state_[kYaw]+state_[kYaw+1]*t+state_[kYaw+2]*half_t2+slot.azimuth;
     const double radius=state_[kRadius]+slot.group*state_[kRadius+1];
     const cv::Vec3d offset(radius*std::cos(az),radius*std::sin(az),
-        (slot.group-*height_group_)*state_[kRadius+2]);
+        slot.height_offset + (slot.group-*height_group_)*state_[kRadius+2]);
     auto point=rotation_y(state_[kPitch])*(rotation_x(state_[kRoll])*offset);
     for(int i=0;i<3;++i)point[i]+=state_[i]+state_[i+3]*t+state_[i+6]*half_t2;
     return point;
@@ -342,9 +373,14 @@ PredictedPlate RobotTracker::predicted_plate(std::size_t slot, double seconds) c
     return plate(seconds == 0 ? state_ : predicted_state(seconds), slot);
 }
 
-std::array<PredictedPlate, 4> RobotTracker::plates(double seconds) const {
+std::vector<PredictedPlate> RobotTracker::plates(double seconds) const {
     const RobotState state = seconds == 0.0 ? state_ : predicted_state(seconds);
-    return {plate(state, 0), plate(state, 1), plate(state, 2), plate(state, 3)};
+    std::vector<PredictedPlate> result;
+    result.reserve(config_.slots.size());
+    for (std::size_t i = 0; i < config_.slots.size(); ++i) {
+        result.push_back(plate(state, i));
+    }
+    return result;
 }
 
 cv::Vec3d RobotTracker::center(double seconds) const {
@@ -376,7 +412,7 @@ Eigen::MatrixXd RobotTracker::measurement_noise(int dimensions) const {
 
 JointObservation RobotTracker::joint_observation(
     const std::vector<PlateMeasurement>& observations,
-    const std::array<PredictedPlate, 4>& prediction, const std::vector<PlateMatch>& matches) const {
+    std::span<const PredictedPlate> prediction, const std::vector<PlateMatch>& matches) const {
     // 每块板贡献三维位置和可选的三维旋转。独立测量噪声按块填入，状态共享引起的
     // 观测间相关性由联合创新协方差中的 H·P·Hᵀ 保留。
     JointObservation result;
@@ -452,7 +488,12 @@ const char* RobotTracker::reset_if_divergent(const std::vector<PlateMeasurement>
     // A bad slot can occasionally pass the gates and keep the normal timeout alive.
     // Count only rejected measurements near this chassis. Missing detections and
     // unrelated vehicles alone must not trigger the fast recovery path.
-    const double reach = std::max(state_[kRadius], state_[kRadius]+state_[kRadius+1]) + .18;
+    double max_height = 0.0;
+    for (const auto& s : config_.slots) {
+        max_height = std::max(max_height, std::abs(s.height_offset));
+    }
+    const double reach = std::hypot(
+        std::max(state_[kRadius], state_[kRadius]+state_[kRadius+1]), max_height) + .18;
     const bool nearby = std::any_of(observations.begin(), observations.end(),
         [&](const auto& obs) { return cv::norm(obs.center-center()) <= reach; });
     if (!matched && nearby) rejected_seconds_ += elapsed;

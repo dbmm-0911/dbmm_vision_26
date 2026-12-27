@@ -9,24 +9,23 @@
 
 ```sh
 cmake -S . -B build -DMVSDK_ROOT=/path/to/MindVisionSDK -DCMAKE_BUILD_TYPE=Release \
-  -DIMCA_WITH_TENSORRT_RTX=ON -DTENSORRT_RTX_ROOT="$HOME/.local/opt/TensorRT-RTX-1.7.1.116"
-cmake --build build --target imca_vision tensorrt_inference_test -j6
-./build/tensorrt_inference_test yaml/imca_vision.yaml
+  -DIMCA_WITH_TENSORRT_RTX=OFF -DIMCA_WITH_OPENVINO=OFF
+cmake --build build --target imca_vision -j6
 # 以下命令启动实机程序，默认会下发角度指令。
 ./build/imca_vision yaml/imca_vision.yaml
 ```
 
-运行时串口和相机设备需要可访问。配置默认使用 `/dev/ttyUSB0`，MPC 跟随启用时同一串口以双向方式打开。使用 `gimbal.enabled: 0` 可只接收反馈。默认检测模型路径位于 `models/`。
+运行时串口和相机设备需要可访问。配置默认使用 `/dev/ttyUSB0`，MPC 跟随启用时同一串口以双向方式打开。使用 `gimbal.enabled: 0` 可只接收反馈。默认后端 `tradition` 使用传统灯条配对检测蓝色装甲板，无需模型。省略 `detector.backend` 时也使用该后端。
 
 ## GPU 推理
 
-默认配置使用 TensorRT RTX 和 CUDA Runtime 加载 `models/armor_yolo11n_pose_960_fp16_rtx.engine`，无需 OpenCV DNN CUDA。构建时需要 CUDA Toolkit 和 TensorRT RTX SDK。将上面的 SDK 路径换成本机目录，必要时用 `-DCUDAToolkit_ROOT=/usr/local/cuda` 指定 CUDA。引擎的精度由构建引擎时的设置决定。
+将 `detector.backend` 改为 `cuda`，使用 TensorRT RTX 和 CUDA Runtime 加载 `models/armor_yolo11n_pose_960_fp16_rtx.engine`，无需 OpenCV DNN CUDA。构建时需要 CUDA Toolkit 和 TensorRT RTX SDK。配置时添加 `-DIMCA_WITH_TENSORRT_RTX=ON -DTENSORRT_RTX_ROOT=/path/to/TensorRT-RTX`，必要时用 `-DCUDAToolkit_ROOT=/usr/local/cuda` 指定 CUDA。引擎的精度由构建引擎时的设置决定。
 
 离线测试使用与主程序相同的检测器和配置，生成随机图像，预热 5 帧后统计 50 帧前向耗时。测试不打开相机或串口，不评估检测精度。OpenCV DNN 仅用于图像预处理和非极大值抑制。
 
 ## OpenVINO CPU 推理
 
-可同时编译两种后端。以下命令在已有构建目录中加入 OpenVINO。若只使用 CPU，在配置时同时设置 `-DIMCA_WITH_TENSORRT_RTX=OFF`。全新构建还需指定上面的 `MVSDK_ROOT`。
+可同时编译三个后端。以下命令在已有构建目录中加入 OpenVINO。若只使用 CPU，在配置时同时设置 `-DIMCA_WITH_TENSORRT_RTX=OFF`。全新构建还需指定上面的 `MVSDK_ROOT`。
 
 ```sh
 cmake -S . -B build -DIMCA_WITH_OPENVINO=ON \
@@ -34,7 +33,7 @@ cmake -S . -B build -DIMCA_WITH_OPENVINO=ON \
 cmake --build build --target imca_vision openvino_inference_test -j6
 ```
 
-将 `OpenVINO_DIR` 指向含 `OpenVINOConfig.cmake` 的目录。在 YAML 中用 `detector.backend` 选择后端，停用的后端不读取模型路径。默认 `cuda` 使用 `cuda_engine_path`，`openvino` 使用 `model_path`。选择 OpenVINO 后可执行 `./build/openvino_inference_test yaml/imca_vision.yaml`。原来的 `cpu` 选项和 `cuda_fp16` 开关已移除。
+将 `OpenVINO_DIR` 指向含 `OpenVINOConfig.cmake` 的目录。在 YAML 中用 `detector.backend` 选择后端，停用的后端不读取模型路径。`cuda` 使用 `cuda_engine_path`，`openvino` 使用 `model_path`。选择 OpenVINO 后可执行 `./build/openvino_inference_test yaml/imca_vision.yaml`。原来的 `cpu` 选项和 `cuda_fp16` 开关已移除。
 
 | OpenVINO 模型（相对 YAML 文件） | input_width × input_height |
 | --- | --- |

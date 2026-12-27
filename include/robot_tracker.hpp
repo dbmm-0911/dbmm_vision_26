@@ -1,10 +1,12 @@
 #pragma once
 
+#include "armor_class.hpp"
 #include <Eigen/Core>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 #include <opencv2/core.hpp>
 
@@ -13,6 +15,7 @@ namespace ekf {
 constexpr int kStateSize = 17;
 constexpr int kPositionSize = 3;
 constexpr int kPlatePoseSize = 6;
+constexpr std::size_t kMaxSlots = 4;
 using RobotState = Eigen::Matrix<double, kStateSize, 1>;
 using RobotCovariance = Eigen::Matrix<double, kStateSize, kStateSize>;
 using ObservationJacobian = Eigen::Matrix<double, kPlatePoseSize, kStateSize>;
@@ -25,13 +28,16 @@ struct PlateMeasurement {
     std::optional<cv::Matx33d> rotation;
     std::optional<cv::Matx33d> position_covariance;
     std::optional<cv::Matx<double,6,6>> pose_covariance;
+    ArmorClass armor_class = ArmorClass::Unknown;
+    float class_confidence = 0.0F;
 };
 
-/// 装甲板固定安装参数。方位角和俯仰角均使用弧度。
+/// 装甲板固定安装参数。方位角和俯仰角均使用弧度，height_offset 为相对中心高度偏移（米）。
 struct PlateSlot {
     int group;
     double azimuth;
     double mount_pitch;
+    double height_offset = 0.0;
 };
 
 struct PredictedPlate {
@@ -48,7 +54,7 @@ struct PlateMatch {
 };
 
 struct TrackerConfig {
-    std::array<PlateSlot, 4> slots;
+    std::vector<PlateSlot> slots;
     std::size_t initial_slot;
     cv::Vec3d geometry_mean;
     cv::Vec3d geometry_stddev;
@@ -102,6 +108,8 @@ public:
     explicit RobotTracker(TrackerConfig config);
 
     bool initialized() const { return height_group_.has_value(); }
+    std::size_t slot_count() const { return config_.slots.size(); }
+    const TrackerConfig& config() const { return config_; }
     cv::Matx33d tilt_rotation() const;
     std::optional<TrackerSnapshot> snapshot() const {
         if (!initialized()) return std::nullopt;
@@ -109,7 +117,10 @@ public:
     }
     // Absolute-time, non-mutating query. Both arguments use the same Unix clock domain.
     TrackerSnapshot predictAt(std::uint64_t state_timestamp_ns, std::uint64_t query_timestamp_ns) const;
-    std::optional<PlateMatch> initialize(const std::vector<PlateMeasurement>& observations);
+    std::optional<PlateMatch> initialize(
+        const std::vector<PlateMeasurement>& observations,
+        std::optional<std::size_t> initial_slot_override = std::nullopt,
+        std::optional<std::size_t> seed_observation_override = std::nullopt);
     void predict(double seconds);
     bool update(const JointObservation& joint);
     // Call once after association. Invalidates a divergent posterior before publication.
@@ -119,10 +130,13 @@ public:
     /// 读取当前或向前外推指定秒数后的槽位预测，不改变滤波状态。调用前须初始化。
     // Conditional forecast with a stationary chassis center. Leaves the live EKF untouched.
     RobotTracker stationary_center_forecast() const;
+    /// 返回限制仅瞄准单个原始槽位（保留原始槽位编号）的只读跟踪视图，用于错高前哨站锁相前防误跳。
+    RobotTracker single_slot_view(std::size_t slot_index) const;
+    std::optional<std::size_t> restricted_slot() const { return restricted_slot_; }
     PredictedPlate predicted_plate(std::size_t slot, double seconds) const;
     cv::Vec3d predicted_plate_normal(std::size_t slot, double seconds) const;
     cv::Vec3d predicted_plate_center(std::size_t slot, double seconds) const;
-    std::array<PredictedPlate, 4> plates(double seconds = 0.0) const;
+    std::vector<PredictedPlate> plates(double seconds = 0.0) const;
     /// 读取当前或向前外推指定秒数后的底盘中心，不改变滤波状态。
     cv::Vec3d center(double seconds = 0.0) const;
     /// 与 center(seconds) 同时刻的三维线速度，单位 m/s，不改变滤波状态。
@@ -130,7 +144,7 @@ public:
     Eigen::MatrixXd covariance_for(const Eigen::MatrixXd& jacobian, const Eigen::MatrixXd& noise) const;
     Eigen::MatrixXd measurement_noise(int dimensions) const;
     JointObservation joint_observation(const std::vector<PlateMeasurement>& observations,
-                                       const std::array<PredictedPlate, 4>& prediction,
+                                       std::span<const PredictedPlate> prediction,
                                        const std::vector<PlateMatch>& matches) const;
 private:
     RobotCovariance transition(double seconds) const;
@@ -150,6 +164,7 @@ private:
     double tilt_sample_age_ = 0.0;
     double excessive_rate_seconds_ = 0.0;
     double rejected_seconds_ = 0.0;
+    std::optional<std::size_t> restricted_slot_;
 };
 
 }  // namespace ekf

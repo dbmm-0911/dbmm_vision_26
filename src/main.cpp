@@ -24,6 +24,8 @@
 
 #include "app_config.hpp"
 #include "observation_pipeline.hpp"
+#include "track_pool.hpp"
+#include "decision_engine.hpp"
 #include "model_view.hpp"
 #include "xyz_preview.hpp"
 #include "gimbal_view.hpp"
@@ -76,6 +78,13 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
         ekf::ArmorPoseDetector detector(config.detector);
         std::cout << "Detector backend: " << detector.backend_name()
                   << " (OpenCV thread limit: " << cv::getNumThreads() << ")\n";
+        std::cout << "Armor classifier: "
+                  << (config.classifier.enabled ? config.classifier.model_path
+                      : (config.fallback_target_class != ekf::ArmorClass::Unknown
+                          ? std::string("disabled (fallback class=") +
+                            ekf::armor_class_name(config.fallback_target_class) + ")"
+                          : std::string("disabled")))
+                  << '\n';
 
         std::optional<FramePipeline> pipeline;
         double warmup_ms;
@@ -95,8 +104,10 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
 
         ekf::ObservationPipeline observation(config);
         ekf::ObservationResult result;
-        ekf::RobotTracker tracker(config.tracker);
-        const ekf::PlateAssociation association(config.association);
+        ekf::TrackPool track_pool(config.tracker, config.outpost_tracker,
+                                  config.association, config.track_pool);
+        ekf::DecisionEngine decision_engine(config.decision);
+        const ekf::RobotTracker idle_tracker(config.tracker);
         std::optional<ekf::ControlScheduler> gimbal;
         if (config.gimbal.enabled) gimbal.emplace(config.gimbal,
             [&reader](std::uint64_t ns,cv::Vec2d angle,double distance) {
@@ -252,71 +263,66 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
             auto& bgr = frame.bgr;
             auto& detections = prepared.detections;
             ekf::ProcessingRecord recording;
-            observation.process(frame, detections, tracker, dt, result,
+            const auto prior_entries = track_pool.prior_entries();
+            const ekf::RobotTracker* yaw_support = nullptr;
+            if (const auto active_id = decision_engine.active_track_id()) {
+                if (const auto* active = track_pool.find_tracker(*active_id); active && active->initialized()) {
+                    yaw_support = &active->active_tracker();
+                }
+            }
+            observation.process(frame, detections, prior_entries, yaw_support, dt, result,
                                 recorder ? &recording.observation : nullptr);
             timing_sample[KeypointRefinement] = result.refinement_ms;
+            timing_sample[Classification] = result.classification_ms;
             timing_sample[PoseEstimation] = result.pose_ms;
             const auto& camera = result.camera;
             const auto& observed = result.measurements;
 
             auto stage_started = Clock::now();
-            // 跟踪阶段：先预测或初始化，再关联并联合更新。长期没有有效观测时重置状态。
-            if (tracker.initialized() &&
-                Seconds(std::chrono::nanoseconds(frame_time - last_update_ns)).count() >
-                    config.track_timeout_seconds) {
-                tracker = ekf::RobotTracker(config.tracker);
+            // 多目标跟踪池 + 统一决策状态机：互斥归属、抗干扰仲裁、锁相与短遮挡门控。
+            const auto pool_step = track_pool.step(
+                observed, camera ? std::optional<cv::Vec3d>(camera->origin) : std::nullopt,
+                dt, frame_time, frame.timestamp_ns, decision_engine.active_track_id());
+            for (const char* reason : pool_step.divergence_reasons) {
+                std::cerr << "EKF reset at frame " << frame.sequence << " (" << reason << ")\n";
+            }
+            const std::optional<ekf::DecisionCameraView> camera_view = camera
+                ? std::optional<ekf::DecisionCameraView>{{camera->origin, camera->rotation * cv::Vec3d(0, 0, 1)}}
+                : std::nullopt;
+            const auto decision = decision_engine.decide(track_pool, pool_step, camera_view, dt);
+
+            const std::size_t associated = decision.active_matches;
+            const bool seeded = decision.active_initialized_this_frame;
+            const char* divergence = pool_step.divergence_reasons.empty()
+                ? nullptr : pool_step.divergence_reasons.front();
+            if (recorder && associated) recording.matches = decision.matches;
+            if (decision.last_update_ns) {
+                last_update_ns = decision.last_update_ns;
+                last_update_utc = decision.last_update_utc;
+            }
+            if (decision.reset_controller) {
                 if (xyz_preview) xyz_preview->reset();
-                clear_preview("Waiting for target");
-                if (gimbal) stop_gimbal("Stopped: target lost");
-            }
-            std::size_t associated = 0;
-            std::optional<ekf::PlateMatch> seed;
-            if (tracker.initialized()) {
-                tracker.predict(dt);
-            } else {
-                seed = tracker.initialize(observed);
-                if (seed) {
-                    if (recorder) recording.matches.push_back(*seed);
-                    associated = 1;
-                    last_update_ns = frame_time;
-                }
-            }
-            // 初始化已经使用了种子观测。关联时保留它占用的槽位，只融合其余相容观测。
-            if (camera && tracker.initialized() && observed.size() > associated) {
-                const auto prediction = tracker.plates();
-                const auto matches = association.match(tracker, observed, prediction,
-                                                       camera->origin, seed);
-                if (!matches.empty() &&
-                    tracker.update(tracker.joint_observation(observed, prediction, matches))) {
-                    associated += matches.size();
-                    if (recorder) recording.matches.insert(recording.matches.end(),matches.begin(),matches.end());
-                    last_update_ns = frame_time;
-                }
-            }
-            // Reacquire on the next frame so PnP cannot reuse the divergent pose prior.
-            const char* divergence = tracker.reset_if_divergent(observed, associated != 0, dt);
-            if (divergence) {
-                std::cerr << "EKF reset at frame " << frame.sequence << " (" << divergence << ")\n";
-                associated = 0;
-                last_update_ns = 0;
-                recording.matches.clear();
-                if (xyz_preview) xyz_preview->reset();
-                clear_preview("Reacquiring target");
+                clear_preview(decision.reason.c_str());
+                if (gimbal) stop_gimbal(decision.reason);
                 next_refresh = Clock::time_point{};
             }
-            if (associated) {
-                last_update_utc = frame.timestamp_ns;
-            }
+            const ekf::RobotTracker& tracker = decision.display_tracker
+                ? *decision.display_tracker : idle_tracker;
             if (gimbal) {
-                if (camera && tracker.initialized()) {
-                    if (associated) preview_generator.observe_center(tracker, frame_time);
-                    const bool fixed = preview_generator.stationary_spin(tracker, frame_time);
-                    gimbal->publish({fixed ? tracker.stationary_center_forecast() : tracker,
-                                     frame.timestamp_ns,last_update_utc,frame.sequence,*camera,
-                                     frame_time,last_update_ns});
+                if (camera && decision.engage_gimbal && decision.control_tracker) {
+                    const auto& control_target = *decision.control_tracker;
+                    if (decision.active_matched_this_frame && tracker.initialized()) {
+                        preview_generator.observe_center(tracker, frame_time);
+                    }
+                    const bool fixed = tracker.initialized() &&
+                                       preview_generator.stationary_spin(tracker, frame_time);
+                    gimbal->publish({fixed ? control_target.stationary_center_forecast() : control_target,
+                                     frame.timestamp_ns, decision.last_update_utc, frame.sequence, *camera,
+                                     frame_time, decision.last_update_ns});
                 } else {
                     preview_generator.reset();
-                    stop_gimbal("Stopped: target / pose unavailable");
+                    stop_gimbal(decision.reason.empty()
+                        ? "Stopped: target / pose unavailable" : decision.reason);
                 }
             }
             timing_sample[Tracking] = milliseconds(stage_started);
@@ -353,7 +359,7 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
                 recording.processing_finished_timestamp_ns=unix_now_ns();
                 recording.tracking_status=divergence ? std::string("reset_")+divergence :
                     !tracker.initialized() ? "uninitialized" :
-                    (seed ? "initialized" : (associated ? "updated" : "predicted"));
+                    (seeded ? "initialized" : (associated ? "updated" : "predicted"));
                 recorder->write(frame,recording);
             }
 
@@ -423,7 +429,23 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
                     ? cv::format("  Frame prediction  Matches: %zu", associated)
                     : cv::format("  Processing: %.1f ms", latency * 1000);
                 const cv::Mat suffix = has_prediction ? cv::Mat{} : not_tracking;
-                const auto model_status = common_status + detail + (camera ? "" : "  Pose unavailable");
+                const std::string target_tag = has_prediction && decision.target_class != ekf::ArmorClass::Unknown
+                    ? (decision.phase_locked
+                        ? cv::format("  [%s %s T%zu/%zu]",
+                                     ekf::decision_state_name(decision.state),
+                                     ekf::armor_class_name(decision.target_class),
+                                     static_cast<std::size_t>(decision.active_track_id.value_or(0)),
+                                     pool_step.tracks.size())
+                        : cv::format("  [%s %s phase:%zu T%zu/%zu]",
+                                     ekf::decision_state_name(decision.state),
+                                     ekf::armor_class_name(decision.target_class),
+                                     decision.active_hypotheses,
+                                     static_cast<std::size_t>(decision.active_track_id.value_or(0)),
+                                     pool_step.tracks.size()))
+                    : cv::format("  [%s Tracks:%zu]",
+                                 ekf::decision_state_name(decision.state),
+                                 pool_step.tracks.size());
+                const auto model_status = common_status + detail + target_tag + (camera ? "" : "  Pose unavailable");
                 ekf::draw_status(overlay, model_status, config.style, suffix);
                 if (!config.gimbal.enabled && frame.gimbal_pose) {
                     const auto& [w, x, y, z] = frame.gimbal_pose->orientation_wxyz;

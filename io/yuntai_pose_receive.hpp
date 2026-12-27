@@ -62,8 +62,14 @@ public:
         Hi229Pose before;
         std::optional<Hi229Pose> after;
     };
+    struct Diagnostics {
+        std::uint64_t clock_reset_count = 0;
+        std::uint64_t timestamp_regression_count = 0;
+        std::optional<Hi229Pose> latest;
+    };
     std::optional<Bracket> bracket_at(Clock::time_point capture,
-                                      std::chrono::nanoseconds max_age) const;
+                                      std::chrono::nanoseconds max_age,
+                                      Diagnostics* diagnostics = nullptr) const;
 
     // 非阻塞查询取图时刻之前（含该时刻）的最新姿态，与 read_pose 的读指针独立。
     std::optional<Hi229Pose> pose_at(Clock::time_point capture,
@@ -82,6 +88,11 @@ private:
     std::uint64_t consumed_ = 0;
     std::weak_ptr<SerialPort::Session> session_;
     std::uint64_t disconnects_ = 0;
+    std::uint64_t segment_start_ = 0;  // FIFO 保留原始包，时间查询仅看本段。
+    std::uint64_t previous_segment_end_ns_ = 0;
+    std::uint64_t reset_count_ = 0;
+    std::uint64_t regression_count_ = 0;
+    bool recovering_ = false;
     std::jthread worker_;
 };
 

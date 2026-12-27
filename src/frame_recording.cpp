@@ -25,7 +25,7 @@ template<int R,int C> void matrix(cv::FileStorage& out,const char* key,cv::Matx<
 void detections(cv::FileStorage& out,const char* key,const std::vector<ArmorDetection>& input) {
     out << key << "[";
     for (const auto& d : input) {
-        out << "{" << "confidence" << d.confidence << "geometric_candidate" << int(d.geometric_candidate) << "light_refined" << int(d.light_refined) << "network_corner_fallback" << int(d.network_corner_fallback) << "light_color" << d.light_color;
+        out << "{" << "confidence" << d.confidence << "geometric_candidate" << int(d.geometric_candidate) << "light_refined" << int(d.light_refined) << "network_corner_fallback" << int(d.network_corner_fallback) << "light_color" << d.light_color << "armor_class" << armor_class_name(d.armor_class) << "class_confidence" << d.class_confidence;
         array(out,"box",std::array{d.box.x,d.box.y,d.box.width,d.box.height});
         out << "keypoints" << "[";
         for (auto p : d.keypoints) out << "[" << p.x << p.y << "]";
@@ -100,6 +100,15 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
         << "processing_finished_timestamp_ns" << std::to_string(r.processing_finished_timestamp_ns);
     out << "capture_steady_ns" << std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(
         frame.captured_at.time_since_epoch()).count());
+    out << "camera_ticks_100us" << std::to_string(frame.camera_ticks_100us)
+        << "camera_arrival_steady_ns" << std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(
+               frame.processing_started.time_since_epoch()).count())
+        << "clock_reset_count" << std::to_string(frame.clock_reset_count)
+        << "timestamp_regression_count" << std::to_string(frame.timestamp_regression_count)
+        << "sync_valid" << int(frame.motion.has_value())
+        << "latest_imu_device_ms" << frame.latest_imu_device_ms
+        << "latest_imu_received_ns" << std::to_string(frame.latest_imu_received_ns)
+        << "latest_imu_mapped_ns" << std::to_string(frame.latest_imu_mapped_ns);
     pose(out,"axis_origin",frame.axis_origin);pose(out,"gimbal_pose",frame.gimbal_pose);pose(out,"camera_pose",frame.camera_pose);
     pose(out,"muzzle_pose",frame.muzzle_pose);
     if (frame.motion) {
@@ -127,7 +136,7 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
     }
     out << "]" << "measurements" << "[";
     for (const auto& m : r.measurements) {
-        out << "{";vector(out,"center",m.center);out << "quality" << m.quality;
+        out << "{";vector(out,"center",m.center);out << "quality" << m.quality << "armor_class" << armor_class_name(m.armor_class) << "class_confidence" << m.class_confidence;
         if (m.yaw) out << "yaw" << *m.yaw;
         if (m.rotation) matrix(out,"rotation",*m.rotation);
         if (m.position_covariance) matrix(out,"position_covariance",*m.position_covariance);

@@ -2,10 +2,13 @@
 
 #include <filesystem>
 
+#include "armor_classifier.hpp"
+#include "decision_engine.hpp"
 #include "plate_association.hpp"
 #include "pnp_solver.hpp"
 #include "camera_frame.hpp"
 #include "gimbal_mpc.hpp"
+#include "track_pool.hpp"
 
 namespace ekf {
 
@@ -24,10 +27,15 @@ struct CameraTransformConfig {
 struct AppConfig {
     CameraInputConfig camera_input;
     DetectorConfig detector;
+    ArmorClassifierConfig classifier;
+    ArmorClass fallback_target_class = ArmorClass::Unknown;
     PnPConfig pnp;
     CameraTransformConfig camera;
     TrackerConfig tracker;
+    std::optional<TrackerConfig> outpost_tracker;
     AssociationConfig association;
+    TrackPoolConfig track_pool;
+    DecisionConfig decision;
     GimbalConfig gimbal;
     VisualStyle style;
     bool reference_preview = false;

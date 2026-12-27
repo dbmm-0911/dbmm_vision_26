@@ -25,6 +25,7 @@ int CameraSdkInit(int) { return 0; }
 int CameraEnumerateDevice(tSdkCameraDevInfo*, INT* count) { *count = 1; return 0; }
 int CameraInit(tSdkCameraDevInfo*, int, int, CameraHandle* h) { *h = 1; return 0; }
 int CameraUnInit(CameraHandle) { return 0; }
+int CameraReadParameterFromFile(CameraHandle, char*) { return 0; }
 int CameraSetIspOutFormat(CameraHandle, UINT) { return 0; }
 int CameraPlay(CameraHandle) { return 0; }
 int CameraPause(CameraHandle) { return 0; }
@@ -32,6 +33,7 @@ int CameraGetImageBuffer(CameraHandle, tSdkFrameHead* info, BYTE** raw, UINT) {
     static BYTE pixel[3]{};
     *raw = pixel;
     info->iWidth = info->iHeight = 1;
+    info->uiTimeStamp = 1234;
     return 0;
 }
 int CameraImageProcess(CameraHandle, BYTE* raw, BYTE* out, tSdkFrameHead*) {
@@ -128,9 +130,11 @@ void run(const char* path, std::chrono::nanoseconds offset) {
     check(!port.readable(10), "startup sent a zero angle");
     // 反馈为抬头 10 度、yaw +25 度。
     std::array<std::uint8_t, io::Hi229Pose::frame_size> feedback{
-        0, 0, 0x2a, 0x43, 0, 0, 0x20, 0xc1, 0, 0, 0xc8, 0x41};
-    feedback[46] = 0x39;  // checksum = 185.0f
+        0, 0, 0x2a, 0x43, 0, 0, 0x20, 0xc1, 0, 0, 0, 0, 0, 0, 0xc8, 0x41};
+    feedback[46] = 0x43;  // 170 + 0 + 0 + 25 = 195.0f
     feedback[47] = 0x43;
+    feedback[42] = 0x80;
+    feedback[43] = 0x3f;  // 设备时间 1 ms
     check(::write(port.master, feedback.data(), feedback.size()) == ssize_t(feedback.size()), "write feedback");
     ekf::CameraFrame frame;
     const auto deadline = std::chrono::steady_clock::now() + 500ms;
@@ -140,6 +144,10 @@ void run(const char* path, std::chrono::nanoseconds offset) {
         check(reader.try_get_frame(frame), "mock capture");
     }
     check(frame.processing_started == frame.captured_at, "camera master shifted");
+    check(frame.camera_ticks_100us == 1234 && frame.motion &&
+          frame.latest_imu_received_ns == frame.motion->received_ns &&
+          frame.latest_imu_mapped_ns == frame.motion->synchronized_ns &&
+          frame.clock_reset_count == 0 && frame.timestamp_regression_count == 0, "sync diagnostics");
     const auto capture_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         frame.captured_at.time_since_epoch()).count();
     check(frame.motion && frame.motion->received_ns == frame.motion->synchronized_ns &&
@@ -154,12 +162,26 @@ void run(const char* path, std::chrono::nanoseconds offset) {
     check(m.orientation_ns + held == capture_ns, "orientation not mapped back to camera axis");
     if (offset < 0ns) {
         check(held > 0, "negative offset should exercise extrapolation limit");
+        for (int step : {0, 1}) {
+            feedback[42] = step ? 0x80 : 0;
+            feedback[43] = step ? 0x3f : 0;
+            check(::write(port.master, feedback.data(), feedback.size()) == ssize_t(feedback.size()),
+                  "write reset sequence");
+            do {
+                check(std::chrono::steady_clock::now() < deadline, "reset diagnostics timeout");
+                std::this_thread::sleep_for(1ms);
+                check(reader.try_get_frame(frame), "capture during reset");
+            } while (frame.latest_imu_device_ms != step || !frame.latest_imu_received_ns);
+            check(frame.clock_reset_count == 1 && frame.timestamp_regression_count == 1 &&
+                  frame.motion.has_value() == bool(step) && frame.camera_pose.has_value() == bool(step) &&
+                  reader.latest_feedback().has_value() == bool(step), "reset validity or stale frame");
+        }
         return;
     }
     ekf::ObservationFrame observation(config.camera);
     const auto camera = observation.camera_transform(frame);
     check(camera.has_value(), "missing camera transform");
-    const auto forward = camera->rotation * cv::Vec3d(0, 0, 1);
+    const auto forward = camera->feedback_rotation() * cv::Vec3d(0, 0, 1);
     check(std::abs(std::asin(forward[2]) * degrees - 10) < 1e-6 &&
           std::abs(std::atan2(forward[1], forward[0]) * degrees - 25) < 1e-6, "feedback sign or units");
 

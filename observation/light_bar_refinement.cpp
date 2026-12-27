@@ -321,7 +321,15 @@ void refine_armor_keypoints(const cv::Mat& bgr, std::vector<ArmorDetection>& det
     // 左右灯条都须成功精修。还要检查组合后的四边形几何，失败的候选直接移除。
     auto detection = detections.begin();
     while (detection != detections.end()) {
-        if(detection->light_refined){++detection;continue;}
+        if (detection->light_refined) {
+            if (config.target_color && detection->light_color != 0 &&
+                detection->light_color != config.target_color) {
+                detection = detections.erase(detection);
+                continue;
+            }
+            ++detection;
+            continue;
+        }
         auto& points = detection->keypoints;
         const Endpoints left{points[0], points[1]};
         const Endpoints right{points[3], points[2]};

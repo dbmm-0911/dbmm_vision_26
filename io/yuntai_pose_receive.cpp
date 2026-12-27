@@ -50,7 +50,7 @@ std::optional<Hi229Pose> decode(const std::uint8_t* frame) {
     }
     if (!std::isfinite(received_sum) || float(sum) != received_sum)
         return std::nullopt;
-    // 三组测量值均按 pitch、yaw、roll 排列。
+    // 反馈帧中的三组测量值均按 pitch、roll、yaw 排列。
     return Hi229Pose{
         .olj_pitch = fields[0], .olj_yaw = fields[2], .olj_roll = fields[1],
         .jsd_pitch = fields[3], .jsd_yaw = fields[5], .jsd_roll = fields[4],
@@ -99,7 +99,10 @@ void Hi229Serial::receive(std::stop_token stop) {
         port_->disconnect(session);
         {
             const std::lock_guard lock(mutex_);
-            written_ = consumed_ = 0;
+            if (written_) previous_segment_end_ns_ = history_[(written_ - 1) % history_.size()].received_ns;
+            written_ = consumed_ = segment_start_ = 0;
+            ++reset_count_;
+            recovering_ = true;
             session_.reset();
             ++disconnects_;
         }
@@ -150,23 +153,42 @@ void Hi229Serial::publish(std::span<Hi229Pose> batch, std::uint64_t received_ns)
     constexpr double ns_per_ms = 1e6;
     constexpr double reset_ns = 250e6;
     const auto* previous = written_ ? &history_[(written_-1) % history_.size()] : nullptr;
+    // float32 毫秒没有约定回绕模数。回退或时间跳变时切段，不猜测设备位宽。
+    // 同批可能包含多个重启点，只有最后一段能用本次收包时间锚定。
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < batch.size(); ++i) {
+        batch[i].received_ns = received_ns;
+        const auto* prior = i ? &batch[i - 1] : previous;
+        if (!prior) continue;
+        const double delta = (double(batch[i].timestamp) - prior->timestamp) * ns_per_ms;
+        const double elapsed = i ? 0.0 : double(received_ns - prior->synchronized_ns);
+        if (delta < 0 || delta >= reset_ns || std::abs(delta - elapsed) >= reset_ns ||
+            (double(batch[i].timestamp) - batch[start].timestamp) * ns_per_ms >= reset_ns) {
+            if (delta < 0) ++regression_count_;
+            ++reset_count_;
+            recovering_ = true;
+            segment_start_ = written_ + i;
+            // 按批末反推的新段起点可能早于上批收包，不能让旧查询命中新段。
+            if (previous) previous_segment_end_ns_ = previous->received_ns;
+            start = i;
+            previous = nullptr;
+        }
+    }
+    const auto segment = batch.subspan(start);
     const auto floor = previous ? previous->synchronized_ns : 0;
-    const double span = (double(batch.back().timestamp)-batch.front().timestamp)*ns_per_ms;
-    const bool continuous = span <= reset_ns && std::is_sorted(batch.begin(), batch.end(),
-        [](const auto& a, const auto& b) { return a.timestamp < b.timestamp; });
+    const auto base = previous ? previous->timestamp : segment.front().timestamp;
+    const double dt = (double(segment.back().timestamp) - base) * ns_per_ms;
     auto anchor = received_ns;
-    if (continuous && previous && batch.front().timestamp > previous->timestamp) {
-        const double dt = (double(batch.back().timestamp)-previous->timestamp)*ns_per_ms;
-        const double elapsed = double(received_ns-floor);
-        if (dt > 0 && std::abs(dt-elapsed) < reset_ns)
-            anchor = floor + std::min(received_ns-floor, std::uint64_t(std::llround(dt*1.0005)));
+    if (previous) {
+        // float32 精度不足时相邻时间戳可以相同，不用重复样本刷新映射时间。
+        anchor = floor + std::min(received_ns - floor, std::uint64_t(std::llround(dt * 1.0005)));
     }
-    // 时间戳回退或跨度异常时重新锚定，避免跨越设备重启推算。
-    for (auto& pose : batch) {
-        pose.received_ns = received_ns;
-        const double lag = continuous ? (double(batch.back().timestamp)-pose.timestamp)*ns_per_ms : 0;
-        pose.synchronized_ns = anchor - std::min(anchor-floor, std::uint64_t(std::llround(lag)));
+    for (auto& pose : segment) {
+        const double lag = (double(segment.back().timestamp) - pose.timestamp) * ns_per_ms;
+        pose.synchronized_ns = anchor - std::min(anchor - floor, std::uint64_t(std::llround(lag)));
     }
+    if (dt > 0 && anchor > (previous ? floor : segment.front().synchronized_ns))
+        recovering_ = false;
     for (const auto& pose : batch) {
         history_[written_++ % history_.size()] = pose;
         if (written_ - consumed_ > history_.size()) ++consumed_;
@@ -195,13 +217,19 @@ std::optional<Hi229Pose> Hi229Serial::pose_at(Clock::time_point capture,
 }
 
 std::optional<Hi229Serial::Bracket> Hi229Serial::bracket_at(
-    Clock::time_point capture, std::chrono::nanoseconds max_age) const {
-    if (max_age < std::chrono::nanoseconds::zero()) return std::nullopt;
+    Clock::time_point capture, std::chrono::nanoseconds max_age,
+    Diagnostics* diagnostics) const {
     const auto capture_ns = steady_ns(capture);
     const auto max_age_ns = static_cast<std::uint64_t>(max_age.count());
     const std::lock_guard lock(mutex_);
-    if (!port_->current(session_.lock())) return std::nullopt;
-    const auto retained = std::min<std::uint64_t>(written_, history_.size());
+    const bool connected = port_->current(session_.lock());
+    if (diagnostics) {
+        *diagnostics = {reset_count_, regression_count_, std::nullopt};
+        if (connected && written_) diagnostics->latest = history_[(written_ - 1) % history_.size()];
+    }
+    if (!connected || recovering_ || capture <= Clock::time_point{} || capture_ns <= previous_segment_end_ns_ ||
+        max_age < std::chrono::nanoseconds::zero()) return std::nullopt;
+    const auto retained = std::min<std::uint64_t>(written_ - segment_start_, history_.size());
     std::optional<Hi229Pose> after;
     for (std::uint64_t i = 1; i <= retained; ++i) {
         const auto& sample = history_[(written_ - i) % history_.size()];

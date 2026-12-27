@@ -81,6 +81,39 @@ std::array<double, N> array(const cv::FileNode& parent, const char* key,
     return result;
 }
 
+std::vector<double> number_list(const cv::FileNode& parent, const char* key,
+                                std::size_t min_size, std::size_t max_size,
+                                double min = -std::numeric_limits<double>::infinity(),
+                                double max = std::numeric_limits<double>::infinity()) {
+    const auto field = parent[key];
+    if (!field.isSeq() || field.size() < min_size || field.size() > max_size) {
+        invalid(key);
+    }
+    std::vector<double> result;
+    result.reserve(field.size());
+    for (const auto& item : field) {
+        result.push_back(number(item, key, min, max));
+    }
+    return result;
+}
+
+std::vector<std::string> string_list(const cv::FileNode& parent, const char* key) {
+    const auto field = parent[key];
+    if (!field.isSeq()) {
+        invalid(key);
+    }
+    std::vector<std::string> result;
+    result.reserve(field.size());
+    for (const auto& item : field) {
+        const std::string value = item.string();
+        if (!item.isString() || value.empty()) {
+            invalid(key);
+        }
+        result.push_back(value);
+    }
+    return result;
+}
+
 template<int N, typename T = double>
 cv::Vec<T, N> vec(const cv::FileNode& parent, const char* key,
                   double min = -std::numeric_limits<double>::infinity(),
@@ -231,15 +264,23 @@ AppConfig load_config(const std::filesystem::path& path) {
         kDetectorPixelScale, kDetectorPaddingValue,
         static_cast<float>(scalar(detector, "confidence_threshold", 0, 1)),
         static_cast<float>(scalar(detector, "nms_threshold", 0, 1)), {}};
-    const auto backend = detector["backend"].empty() ? "cuda" : str(detector, "backend");
-    if (backend == "cuda") {
+    const auto backend = detector["backend"].empty() ? "tradition" : str(detector, "backend");
+    if (backend == "tradition") {
+        config.detector.backend = DetectorBackend::Tradition;
+        if (!detector["tradition_min_length_px"].empty())
+            config.detector.tradition_min_length_px = static_cast<float>(scalar(detector, "tradition_min_length_px", 4.0, 200.0));
+        if (!detector["tradition_min_value"].empty())
+            config.detector.tradition_min_value = integer(detector, "tradition_min_value", 20, 255);
+        if (!detector["tradition_side_min_value"].empty())
+            config.detector.tradition_side_min_value = integer(detector, "tradition_side_min_value", 20, 255);
+    } else if (backend == "cuda") {
         config.detector.backend = DetectorBackend::Cuda;
         config.detector.cuda_engine_path = relative_to(path, str(detector, "cuda_engine_path")).string();
     } else if (backend == "openvino") {
         config.detector.backend = DetectorBackend::OpenVino;
         config.detector.model_path = relative_to(path, str(detector, "model_path")).string();
     } else {
-        invalid("detector.backend (cuda or openvino)");
+        invalid("detector.backend (tradition, cuda or openvino)");
     }
     auto& refinement = config.detector.light_bar;
     refinement.hsv_min = color(light, "hsv_min");
@@ -269,6 +310,50 @@ AppConfig load_config(const std::filesystem::path& path) {
     }
     refinement.displacement_limit = vec<2, float>(light, "displacement_limit", 0);
     refinement.pca_band_sigma_squared = scalar(light, "pca_band_sigma_squared", kPositive);
+
+    if (!root["classifier"].empty()) {
+        const auto cls = mapping(root, "classifier");
+        auto& c = config.classifier;
+        if (!cls["enabled"].empty()) c.enabled = integer(cls, "enabled", 0, 1) != 0;
+        if (c.enabled) {
+            c.model_path = relative_to(path, str(cls, "model_path")).string();
+        } else if (!cls["model_path"].empty()) {
+            c.model_path = relative_to(path, str(cls, "model_path")).string();
+        }
+        if (!cls["input_width"].empty()) c.input_size.width = integer(cls, "input_width", 1);
+        if (!cls["input_height"].empty()) c.input_size.height = integer(cls, "input_height", 1);
+        if (!cls["grayscale"].empty()) c.grayscale = integer(cls, "grayscale", 0, 1) != 0;
+        if (!cls["swap_rb"].empty()) c.swap_rb = integer(cls, "swap_rb", 0, 1) != 0;
+        if (!cls["binarize"].empty()) c.binarize = integer(cls, "binarize", 0, 1) != 0;
+        if (!cls["pixel_scale"].empty()) c.pixel_scale = scalar(cls, "pixel_scale", kPositive);
+        if (!cls["mean"].empty()) c.mean = scalar(cls, "mean");
+        if (!cls["std_dev"].empty()) c.std_dev = scalar(cls, "std_dev", kPositive);
+        if (!cls["has_objectness"].empty()) c.has_objectness = integer(cls, "has_objectness", 0, 1) != 0;
+        if (!cls["objectness_threshold"].empty())
+            c.objectness_threshold = static_cast<float>(scalar(cls, "objectness_threshold", 0.0, 1.0));
+        if (!cls["apply_softmax"].empty()) c.apply_softmax = integer(cls, "apply_softmax", 0, 1) != 0;
+        if (!cls["light_bar_height_ratio"].empty())
+            c.light_bar_height_ratio = static_cast<float>(scalar(cls, "light_bar_height_ratio", 1.0, 5.0));
+        if (!cls["horizontal_crop_ratio"].empty())
+            c.horizontal_crop_ratio = static_cast<float>(scalar(cls, "horizontal_crop_ratio", 0.0, 0.44));
+        if (!cls["warp_width"].empty()) c.warp_size.width = integer(cls, "warp_width", 2);
+        if (!cls["warp_height"].empty()) c.warp_size.height = integer(cls, "warp_height", 2);
+        if (!cls["confidence_threshold"].empty())
+            c.confidence_threshold = static_cast<float>(scalar(cls, "confidence_threshold", 0.0, 1.0));
+        if (!cls["labels"].empty()) c.labels = string_list(cls, "labels");
+        if (!cls["ignore_classes"].empty()) c.ignore_classes = string_list(cls, "ignore_classes");
+        if (!cls["fallback_target_class"].empty()) {
+            const auto name = str(cls, "fallback_target_class");
+            const auto parsed = parse_armor_class(name);
+            if (name != "unknown" && parsed == ArmorClass::Unknown) {
+                invalid("classifier.fallback_target_class");
+            }
+            if (!is_valid_target_class(parsed)) {
+                invalid("classifier.fallback_target_class");
+            }
+            config.fallback_target_class = parsed;
+        }
+    }
 
     cv::Matx33d intrinsic;
     cv::Vec<double, 5> distortion;
@@ -323,52 +408,77 @@ AppConfig load_config(const std::filesystem::path& path) {
         vec<3>(extrinsics, "translation_mm") * 0.001,
         scalar(camera, "min_normal_horizontal", kPositive, 1)};
 
-    // 四块装甲板的几何布局共同描述一个机器人；这里额外约束两组各含两块。
-    const auto groups = array<4>(tracker, "slot_groups", 0, 1);
-    const auto azimuths = array<4>(tracker, "slot_azimuth_deg");
-    const auto mount_pitches = array<4>(tracker, "slot_mount_pitch_deg", -90, 90);
-    int second_group_count = 0;
-    for (std::size_t slot = 0; slot < config.tracker.slots.size(); ++slot) {
-        if (groups[slot] != 0 && groups[slot] != 1) {
-            invalid("slot_groups");
+    // 解析跟踪器构型（支持 1–4 块装甲板、可选固定高度偏移，兼容四板车与三板错高前哨站）。
+    const auto parse_tracker = [&](const cv::FileNode& node, const TrackerConfig* base) {
+        TrackerConfig t = base ? *base : TrackerConfig{};
+        if (!base || !node["slot_groups"].empty() || !node["slot_azimuth_deg"].empty() ||
+            !node["slot_mount_pitch_deg"].empty() || !node["slot_height_offset_m"].empty()) {
+            const auto groups = number_list(node, "slot_groups", 1, kMaxSlots, 0, 1);
+            const std::size_t slot_count = groups.size();
+            const auto azimuths = number_list(node, "slot_azimuth_deg", slot_count, slot_count);
+            const auto mount_pitches = number_list(node, "slot_mount_pitch_deg", slot_count, slot_count, -90, 90);
+            const std::vector<double> heights = node["slot_height_offset_m"].empty()
+                ? std::vector<double>(slot_count, 0.0)
+                : number_list(node, "slot_height_offset_m", slot_count, slot_count, -2.0, 2.0);
+            t.slots.resize(slot_count);
+            for (std::size_t slot = 0; slot < slot_count; ++slot) {
+                if (groups[slot] != 0 && groups[slot] != 1) {
+                    invalid("slot_groups");
+                }
+                t.slots[slot] = {static_cast<int>(groups[slot]),
+                                 wrap_angle(azimuths[slot] * kRadians),
+                                 mount_pitches[slot] * kRadians,
+                                 heights[slot]};
+            }
+            t.initial_slot = 0;
         }
-        const auto group = static_cast<int>(groups[slot]);
-        second_group_count += group;
-        config.tracker.slots[slot] = {group, wrap_angle(azimuths[slot] * kRadians),
-                                     mount_pitches[slot] * kRadians};
-    }
-    if (second_group_count != 2) {
-        invalid("slot_groups");
-    }
-    config.tracker.initial_slot = integer(tracker, "initial_slot", 0, 3);
-    config.tracker.geometry_mean = vec<3>(tracker, "geometry_mean");
-    config.tracker.geometry_stddev = vec<3>(tracker, "geometry_stddev", kPositive);
-    config.tracker.velocity_stddev = vec<3>(tracker, "velocity_stddev", kPositive);
-    config.tracker.acceleration_stddev = vec<3>(tracker, "acceleration_stddev", kPositive);
-    config.tracker.yaw_rate_stddev = vec<2>(tracker, "yaw_rate_stddev", kPositive);
-    if (!tracker["divergence_yaw_rate_radps"].empty())
-        config.tracker.divergence_yaw_rate = scalar(tracker, "divergence_yaw_rate_radps", kPositive);
-    config.tracker.translation_jerk_density = vec<3>(tracker, "translation_jerk_density", 0);
-    config.tracker.yaw_jerk_density = scalar(tracker, "yaw_jerk_density", 0);
-    config.tracker.measurement_stddev = vec<4>(tracker, "measurement_stddev", kPositive);
-    const double yaw_stddev = config.tracker.measurement_stddev[3];
-    config.tracker.orientation_stddev = tracker["orientation_stddev"].empty()
-        ? cv::Vec3d(yaw_stddev, yaw_stddev, yaw_stddev)
-        : vec<3>(tracker, "orientation_stddev", kPositive);
-    config.tracker.initial_tilt_stddev = tracker["initial_tilt_stddev_deg"].empty()
-        ? cv::Vec2d(15, 15) * kRadians
-        : vec<2>(tracker, "initial_tilt_stddev_deg", kPositive, 90) * kRadians;
-    config.tracker.tilt_noise_density = tracker["tilt_noise_density"].empty()
-        ? cv::Vec2d(0.04, 0.04) : vec<2>(tracker, "tilt_noise_density", 0);
-    config.tracker.tilt_rate_decay_seconds = tracker["tilt_rate_decay_seconds"].empty()
-        ? 0.25 : scalar(tracker, "tilt_rate_decay_seconds", kPositive);
-    config.tracker.min_radius = scalar(tracker, "min_radius_m", kPositive);
-    config.tracker.max_radius = scalar(tracker, "max_radius_m", config.tracker.min_radius);
-    const double r1 = config.tracker.geometry_mean[0];
-    const double r2 = r1 + config.tracker.geometry_mean[1];
-    if (r1 < config.tracker.min_radius || r2 < config.tracker.min_radius ||
-        r1 > config.tracker.max_radius || r2 > config.tracker.max_radius) {
-        invalid("geometry_mean");
+        if (!base || !node["initial_slot"].empty())
+            t.initial_slot = integer(node, "initial_slot", 0, static_cast<int>(t.slots.size()) - 1);
+        if (!base || !node["geometry_mean"].empty()) t.geometry_mean = vec<3>(node, "geometry_mean");
+        if (!base || !node["geometry_stddev"].empty()) t.geometry_stddev = vec<3>(node, "geometry_stddev", kPositive);
+        if (!base || !node["velocity_stddev"].empty()) t.velocity_stddev = vec<3>(node, "velocity_stddev", kPositive);
+        if (!base || !node["acceleration_stddev"].empty()) t.acceleration_stddev = vec<3>(node, "acceleration_stddev", kPositive);
+        if (!base || !node["yaw_rate_stddev"].empty()) t.yaw_rate_stddev = vec<2>(node, "yaw_rate_stddev", kPositive);
+        if (!node["divergence_yaw_rate_radps"].empty())
+            t.divergence_yaw_rate = scalar(node, "divergence_yaw_rate_radps", kPositive);
+        if (!base || !node["translation_jerk_density"].empty())
+            t.translation_jerk_density = vec<3>(node, "translation_jerk_density", 0);
+        if (!base || !node["yaw_jerk_density"].empty()) t.yaw_jerk_density = scalar(node, "yaw_jerk_density", 0);
+        if (!base || !node["measurement_stddev"].empty()) t.measurement_stddev = vec<4>(node, "measurement_stddev", kPositive);
+        const double yaw_stddev = t.measurement_stddev[3];
+        if (!node["orientation_stddev"].empty()) {
+            t.orientation_stddev = vec<3>(node, "orientation_stddev", kPositive);
+        } else if (!base) {
+            t.orientation_stddev = cv::Vec3d(yaw_stddev, yaw_stddev, yaw_stddev);
+        }
+        if (!node["initial_tilt_stddev_deg"].empty()) {
+            t.initial_tilt_stddev = vec<2>(node, "initial_tilt_stddev_deg", kPositive, 90) * kRadians;
+        } else if (!base) {
+            t.initial_tilt_stddev = cv::Vec2d(15, 15) * kRadians;
+        }
+        if (!node["tilt_noise_density"].empty()) {
+            t.tilt_noise_density = vec<2>(node, "tilt_noise_density", 0);
+        } else if (!base) {
+            t.tilt_noise_density = cv::Vec2d(0.04, 0.04);
+        }
+        if (!node["tilt_rate_decay_seconds"].empty()) {
+            t.tilt_rate_decay_seconds = scalar(node, "tilt_rate_decay_seconds", kPositive);
+        } else if (!base) {
+            t.tilt_rate_decay_seconds = 0.25;
+        }
+        if (!base || !node["min_radius_m"].empty()) t.min_radius = scalar(node, "min_radius_m", kPositive);
+        if (!base || !node["max_radius_m"].empty()) t.max_radius = scalar(node, "max_radius_m", t.min_radius);
+        const double r1 = t.geometry_mean[0];
+        const double r2 = r1 + t.geometry_mean[1];
+        if (r1 < t.min_radius || r2 < t.min_radius || r1 > t.max_radius || r2 > t.max_radius) {
+            invalid("geometry_mean");
+        }
+        return t;
+    };
+
+    config.tracker = parse_tracker(tracker, nullptr);
+    if (!root["tracker_outpost"].empty()) {
+        config.outpost_tracker = parse_tracker(mapping(root, "tracker_outpost"), &config.tracker);
     }
 
     // 旧配置只覆盖 3 至 16 维。当前每块板最多贡献 6 维，为旧配置补齐 17 至 24 维阈值。
@@ -421,6 +531,8 @@ AppConfig load_config(const std::filesystem::path& path) {
     }
     if (config.detector.backend == DetectorBackend::OpenVino) {
         config.detection_window = "Armor Pose (OpenVINO CPU)";
+    } else if (config.detector.backend == DetectorBackend::Tradition) {
+        config.detection_window = "Armor Pose (Tradition)";
     } else {
         config.detection_window = kCudaDetectionWindow;
     }
@@ -434,6 +546,44 @@ AppConfig load_config(const std::filesystem::path& path) {
     if (config.blank_model_window == config.detection_window ||
         config.blank_model_window == config.model_window) {
         invalid("blank_model_window");
+    }
+
+    if (!root["track_pool"].empty()) {
+        const auto tp = mapping(root, "track_pool");
+        auto& p = config.track_pool;
+        if (!tp["max_tracks"].empty()) p.max_tracks = static_cast<std::size_t>(integer(tp, "max_tracks", 1, 16));
+        if (!tp["confirm_hits"].empty()) p.confirm_hits = static_cast<std::size_t>(integer(tp, "confirm_hits", 1, 20));
+        if (!tp["tentative_timeout_s"].empty()) p.tentative_timeout_s = scalar(tp, "tentative_timeout_s", kPositive, 5.0);
+        if (!tp["coast_timeout_s"].empty()) p.coast_timeout_s = scalar(tp, "coast_timeout_s", kPositive, 5.0);
+        if (!tp["max_match_position_error_m"].empty())
+            p.max_match_position_error_m = scalar(tp, "max_match_position_error_m", kPositive, 5.0);
+        if (!tp["spawn_cluster_distance_m"].empty())
+            p.spawn_cluster_distance_m = scalar(tp, "spawn_cluster_distance_m", kPositive, 5.0);
+        if (!tp["duplicate_merge_distance_m"].empty())
+            p.duplicate_merge_distance_m = scalar(tp, "duplicate_merge_distance_m", 0.0, 2.0);
+        if (!tp["duplicate_merge_frames"].empty())
+            p.duplicate_merge_frames = static_cast<std::size_t>(integer(tp, "duplicate_merge_frames", 1, 30));
+        if (!tp["confirmed_cost_bonus"].empty()) p.confirmed_cost_bonus = scalar(tp, "confirmed_cost_bonus", 0.0, 50.0);
+        if (!tp["primary_cost_bonus"].empty()) p.primary_cost_bonus = scalar(tp, "primary_cost_bonus", 0.0, 50.0);
+    }
+
+    if (!root["decision"].empty()) {
+        const auto dec = mapping(root, "decision");
+        auto& d = config.decision;
+        if (!dec["outpost_class_weight"].empty()) d.outpost_class_weight = scalar(dec, "outpost_class_weight", 0.0);
+        if (!dec["default_class_weight"].empty()) d.default_class_weight = scalar(dec, "default_class_weight", 0.0);
+        if (!dec["angle_weight"].empty()) d.angle_weight = scalar(dec, "angle_weight", 0.0);
+        if (!dec["distance_weight"].empty()) d.distance_weight = scalar(dec, "distance_weight", 0.0);
+        if (!dec["phase_locked_weight"].empty()) d.phase_locked_weight = scalar(dec, "phase_locked_weight", 0.0);
+        if (!dec["quality_weight"].empty()) d.quality_weight = scalar(dec, "quality_weight", 0.0);
+        if (!dec["coast_penalty_per_s"].empty()) d.coast_penalty_per_s = scalar(dec, "coast_penalty_per_s", 0.0);
+        if (!dec["sticky_bonus"].empty()) d.sticky_bonus = scalar(dec, "sticky_bonus", 0.0);
+        if (!dec["switch_hold_seconds"].empty()) d.switch_hold_seconds = scalar(dec, "switch_hold_seconds", 0.0, 5.0);
+        if (!dec["switch_cooldown_seconds"].empty())
+            d.switch_cooldown_seconds = scalar(dec, "switch_cooldown_seconds", 0.0, 5.0);
+        if (!dec["acquire_coast_limit_s"].empty()) d.acquire_coast_limit_s = scalar(dec, "acquire_coast_limit_s", 0.0, 5.0);
+        if (!dec["lock_coast_limit_s"].empty()) d.lock_coast_limit_s = scalar(dec, "lock_coast_limit_s", 0.0, 5.0);
+        if (!dec["occlusion_shield_s"].empty()) d.occlusion_shield_s = scalar(dec, "occlusion_shield_s", 0.0, 5.0);
     }
 
     if (!runtime["frame_pipeline"].empty()) {

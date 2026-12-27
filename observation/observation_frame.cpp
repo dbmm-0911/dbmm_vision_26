@@ -16,37 +16,68 @@ bool finite(const cv::Vec3d& position) {
 }  // namespace
 
 PosePriors::PosePriors(const PnPConfig& config, const CameraTransform& camera,
-                       const RobotTracker& tracker, double dt, bool predict) {
+                       const RobotTracker& tracker, double dt, bool predict,
+                       std::optional<double> default_mount_pitch,
+                       std::optional<double> outpost_mount_pitch)
+    : PosePriors(config, camera,
+                 std::array<PriorTrackerEntry, 1>{PriorTrackerEntry{&tracker, ArmorClass::Unknown}},
+                 &tracker, dt, predict, default_mount_pitch, outpost_mount_pitch) {}
+
+PosePriors::PosePriors(const PnPConfig& config, const CameraTransform& camera,
+                       std::span<const PriorTrackerEntry> trackers,
+                       const RobotTracker* yaw_support_tracker,
+                       double dt, bool predict,
+                       std::optional<double> default_mount_pitch,
+                       std::optional<double> outpost_mount_pitch)
+    : default_mount_pitch_(default_mount_pitch),
+      outpost_mount_pitch_(outpost_mount_pitch) {
     const auto inverse = camera.rotation.t();
-    if (config.yaw_only_enabled && (!config.yaw_support_from_tracker || tracker.initialized())) {
+    const bool has_support = yaw_support_tracker && yaw_support_tracker->initialized();
+    if (config.yaw_only_enabled && (!config.yaw_support_from_tracker || has_support)) {
         yaw_.emplace();
         yaw_->optical_from_level = config.yaw_support_from_tracker
-            ? inverse * tracker.tilt_rotation() : inverse;
+            ? inverse * yaw_support_tracker->tilt_rotation() : inverse;
+        if (has_support && !yaw_support_tracker->config().slots.empty()) {
+            yaw_->mount_pitch = yaw_support_tracker->config().slots.front().mount_pitch;
+        } else if (default_mount_pitch_) {
+            yaw_->mount_pitch = *default_mount_pitch_;
+        }
     }
-    if (!predict || !tracker.initialized()) return;
-    for (const auto& plate : tracker.plates(dt)) {
-        const auto optical = inverse * (plate.center - camera.origin);
-        if (optical[2] <= 0.1) continue;
-        const auto pixel = config.project_optical(optical);
-        if (!pixel) continue;
-        auto& candidate = candidates_.at(count_++);
-        candidate.pixel = *pixel;
-        candidate.translation = optical;
-        cv::Rodrigues(inverse * plate.rotation, candidate.rotation);
+    if (!predict) return;
+    candidates_.reserve(trackers.size() * kMaxSlots);
+    for (const auto& entry : trackers) {
+        if (!entry.tracker || !entry.tracker->initialized()) continue;
+        for (const auto& plate : entry.tracker->plates(dt)) {
+            const auto optical = inverse * (plate.center - camera.origin);
+            if (optical[2] <= 0.1) continue;
+            const auto pixel = config.project_optical(optical);
+            if (!pixel) continue;
+            Candidate candidate{};
+            candidate.pixel = *pixel;
+            candidate.translation = optical;
+            cv::Rodrigues(inverse * plate.rotation, candidate.rotation);
+            candidate.armor_class = entry.armor_class;
+            candidates_.push_back(candidate);
+        }
     }
 }
 
 std::optional<ArmorPose> PosePriors::nearest(const ArmorDetection& detection) const {
-    if (!count_) return std::nullopt;
+    if (candidates_.empty()) return std::nullopt;
     cv::Point2d center;
     for (auto point : detection.keypoints) center += cv::Point2d(point) * 0.25;
     double best = std::max(12., 0.5 * std::hypot(detection.box.width, detection.box.height));
     const Candidate* match = nullptr;
-    for (std::size_t i = 0; i < count_; ++i) {
-        const double distance = cv::norm(candidates_[i].pixel - center);
+    for (const auto& candidate : candidates_) {
+        if (candidate.armor_class != ArmorClass::Unknown &&
+            detection.armor_class != ArmorClass::Unknown &&
+            candidate.armor_class != detection.armor_class) {
+            continue;
+        }
+        const double distance = cv::norm(candidate.pixel - center);
         if (distance < best) {
             best = distance;
-            match = &candidates_[i];
+            match = &candidate;
         }
     }
     if (!match) return std::nullopt;
@@ -54,6 +85,17 @@ std::optional<ArmorPose> PosePriors::nearest(const ArmorDetection& detection) co
     pose.tvec = match->translation;
     pose.rvec = match->rotation;
     return pose;
+}
+
+std::optional<YawConstraint> PosePriors::yaw_constraint(ArmorClass cls) const {
+    if (!yaw_) return std::nullopt;
+    YawConstraint out = *yaw_;
+    if (cls == ArmorClass::Outpost && outpost_mount_pitch_) {
+        out.mount_pitch = *outpost_mount_pitch_;
+    } else if (cls != ArmorClass::Unknown && default_mount_pitch_) {
+        out.mount_pitch = *default_mount_pitch_;
+    }
+    return out;
 }
 
 ObservationFrame::ObservationFrame(CameraTransformConfig config) : config_(config) {}

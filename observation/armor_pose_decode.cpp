@@ -39,27 +39,45 @@ std::vector<ArmorDetection> decode_armor_pose_output(const cv::Mat& output,const
         const float center_y = (at(i, 1) - pad_y) / scale;
         const float width = at(i, 2) / scale;
         const float height = at(i, 3) / scale;
-        const int left = std::clamp(static_cast<int>(std::round(center_x - width / 2)),
-                                    0, source_size.width - 1);
-        const int top = std::clamp(static_cast<int>(std::round(center_y - height / 2)),
-                                   0, source_size.height - 1);
-        const int right = std::clamp(static_cast<int>(std::round(center_x + width / 2)),
-                                     0, source_size.width - 1);
-        const int bottom = std::clamp(static_cast<int>(std::round(center_y + height / 2)),
-                                      0, source_size.height - 1);
+        if (!std::isfinite(center_x) || !std::isfinite(center_y) ||
+            !std::isfinite(width) || !std::isfinite(height) || width <= 0.0F || height <= 0.0F) {
+            continue;
+        }
+        // 先在浮点域裁剪到图像范围再转 int，避免极大有限浮点（如 1e30F）触发浮点转整型 UB。
+        const float max_x = static_cast<float>(source_size.width - 1);
+        const float max_y = static_cast<float>(source_size.height - 1);
+        const float x0 = center_x - width * 0.5F;
+        const float y0 = center_y - height * 0.5F;
+        const float x1 = center_x + width * 0.5F;
+        const float y1 = center_y + height * 0.5F;
+        if (x1 <= 0.0F || y1 <= 0.0F || x0 >= max_x || y0 >= max_y) {
+            continue;
+        }
+        const int left = static_cast<int>(std::clamp(std::round(x0), 0.0F, max_x));
+        const int top = static_cast<int>(std::clamp(std::round(y0), 0.0F, max_y));
+        const int right = static_cast<int>(std::clamp(std::round(x1), 0.0F, max_x));
+        const int bottom = static_cast<int>(std::clamp(std::round(y1), 0.0F, max_y));
         if (right <= left || bottom <= top) {
             continue;
         }
 
-        boxes.emplace_back(left, top, right - left, bottom - top);
-        scores.push_back(confidence);
         std::array<cv::Point2f, kKeypointCount> points;
+        bool finite_keypoints = true;
         for (int keypoint = 0; keypoint < kKeypointCount; ++keypoint) {
             const int base = 5 + keypoint * kValuesPerKeypoint;
-            points[keypoint] = {
-                (at(i, base) - pad_x) / scale,
-                (at(i, base + 1) - pad_y) / scale};
+            const float kx = (at(i, base) - pad_x) / scale;
+            const float ky = (at(i, base + 1) - pad_y) / scale;
+            if (!std::isfinite(kx) || !std::isfinite(ky)) {
+                finite_keypoints = false;
+                break;
+            }
+            points[keypoint] = {kx, ky};
         }
+        if (!finite_keypoints) {
+            continue;
+        }
+        boxes.emplace_back(left, top, right - left, bottom - top);
+        scores.push_back(confidence);
         keypoints.push_back(points);
         original_candidates.push_back(i);
     }

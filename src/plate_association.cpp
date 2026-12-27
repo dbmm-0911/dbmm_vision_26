@@ -9,17 +9,17 @@
 namespace ekf {
 namespace {
 
-constexpr int kSlots = 4;
 constexpr double kImpossible = std::numeric_limits<double>::infinity();
-using Costs = std::array<std::vector<double>, kSlots>;
+using Costs = std::vector<std::vector<double>>;
 
-std::array<int, kSlots> hungarian(const Costs& costs) {
+std::vector<int> hungarian(const Costs& costs) {
     // 匈牙利算法逐行寻找增广路径，用行列势和松弛量维护最小代价分配。
+    const int rows = static_cast<int>(costs.size());
     const int columns = static_cast<int>(costs[0].size());
-    std::array<double, kSlots + 1> row_potential{};
+    std::vector<double> row_potential(rows + 1);
     std::vector<double> column_potential(columns + 1);
     std::vector<int> column_owner(columns + 1), previous(columns + 1);
-    for (int row = 1; row <= kSlots; ++row) {
+    for (int row = 1; row <= rows; ++row) {
         column_owner[0] = row;
         std::vector<double> slack(columns + 1, kImpossible);
         std::vector<bool> used(columns + 1);
@@ -61,7 +61,7 @@ std::array<int, kSlots> hungarian(const Costs& costs) {
         } while (column != 0);
     }
 
-    std::array<int, kSlots> assignment{};
+    std::vector<int> assignment(rows);
     for (int j = 1; j <= columns; ++j) {
         if (column_owner[j] != 0) {
             assignment[column_owner[j] - 1] = j - 1;
@@ -76,20 +76,21 @@ PlateAssociation::PlateAssociation(AssociationConfig config) : config_(config) {
 
 std::vector<PlateMatch> PlateAssociation::match(
     const RobotTracker& tracker, const std::vector<PlateMeasurement>& observations,
-    const std::array<PredictedPlate, 4>& prediction, const cv::Vec3d& camera_origin,
+    std::span<const PredictedPlate> prediction, const cv::Vec3d& camera_origin,
     std::optional<PlateMatch> seed) const {
-    if (observations.empty()) {
+    if (observations.empty() || prediction.empty()) {
         return {};
     }
 
     // 先用可见性、偏航差和位置马氏距离限制候选。每行对应一个预测槽位。
+    const int num_slots = static_cast<int>(prediction.size());
     const std::size_t n = observations.size();
-    Costs costs;
+    Costs costs(num_slots);
     const auto position_noise = tracker.measurement_noise(kPositionSize);
-    for (int slot = 0; slot < kSlots; ++slot) {
+    for (int slot = 0; slot < num_slots; ++slot) {
         auto& row = costs[slot];
-        row.assign(n + kSlots, kImpossible);
-        row[n + slot] = config_.unmatched_slot_cost;
+        row.assign(n + static_cast<std::size_t>(num_slots), kImpossible);
+        row[n + static_cast<std::size_t>(slot)] = config_.unmatched_slot_cost;
         if (seed && seed->slot == static_cast<std::size_t>(slot)) {
             continue;
         }
@@ -149,11 +150,11 @@ std::vector<PlateMatch> PlateAssociation::match(
     }
 
     if (!compatible(best)) {
-        // 仅有四个槽位，初选组合检验失败时可做带代价下界的搜索。
+        // 槽位数量不超过 4，初选组合检验失败时可做带代价下界的搜索。
         // 保留通过单项筛选的所有候选，用于重新组合。
-        std::array<std::vector<std::size_t>, kSlots> choices;
-        std::array<double, kSlots + 1> lower_bound{};
-        for (int slot = kSlots - 1; slot >= 0; --slot) {
+        std::vector<std::vector<std::size_t>> choices(num_slots);
+        std::vector<double> lower_bound(num_slots + 1);
+        for (int slot = num_slots - 1; slot >= 0; --slot) {
             for (std::size_t col = 0; col < costs[slot].size(); ++col) {
                 if (std::isfinite(costs[slot][col])) {
                     choices[slot].push_back(col);
@@ -166,14 +167,14 @@ std::vector<PlateMatch> PlateAssociation::match(
             lower_bound[slot] = lower_bound[slot + 1] + costs[slot][choices[slot].front()];
         }
         best.clear();
-        double best_cost = kSlots * config_.unmatched_slot_cost;
+        double best_cost = num_slots * config_.unmatched_slot_cost;
         std::vector<PlateMatch> candidate;
         std::vector<bool> used(n);
         const auto search = [&](auto&& self, int slot, double cost) -> void {
             if (cost + lower_bound[slot] >= best_cost) {
                 return;
             }
-            if (slot == kSlots) {
+            if (slot == num_slots) {
                 if (compatible(candidate)) {
                     best = candidate;
                     best_cost = cost;

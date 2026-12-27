@@ -65,8 +65,10 @@ std::optional<AimSample> AimReferenceGenerator::select(const RobotTracker& targe
     std::uint64_t launch, double age, const XYZState& muzzle, double near, int previous) const {
     const auto origin = muzzle.position;
     double best=std::numeric_limits<double>::infinity();std::optional<AimSample> chosen;
-    const int count=config_.plate_tracking?4:1;
+    const int count=config_.plate_tracking?static_cast<int>(target.slot_count()):1;
+    const auto restricted = config_.plate_tracking ? target.restricted_slot() : std::nullopt;
     for(int slot=0;slot<count;++slot) {
+        if(restricted && static_cast<std::size_t>(slot)!=*restricted)continue;
         auto position=[&](double flight){return config_.plate_tracking?target.predicted_plate_center(slot,age+flight):target.center(age+flight);};
         std::optional<Intercept> hit;
         if(config_.ballistic)hit=ballistic_intercept(position,origin,muzzle.velocity,config_,near);

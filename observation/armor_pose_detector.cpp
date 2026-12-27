@@ -1,3 +1,4 @@
+#include "../tradition/detector.hpp"
 // 模块：YOLO11 装甲板角点检测。不同推理后端共享图像预处理、候选解码和灯条精修。
 #include "armor_pose_detector.hpp"
 #include "light_bar_refinement.hpp"
@@ -41,6 +42,7 @@ double elapsed_ms(Clock::time_point start, Clock::time_point end = Clock::now())
 
 const char* detector_backend_name(DetectorBackend backend) {
     switch (backend) {
+        case DetectorBackend::Tradition: return "Tradition";
         case DetectorBackend::Cuda: return "TensorRT RTX CUDA";
         case DetectorBackend::OpenVino: return "OpenVINO CPU";
     }
@@ -239,6 +241,8 @@ private:
 
 ArmorPoseDetector::ArmorPoseDetector(const DetectorConfig& config) : config_(config) {
     switch (config.backend) {
+    case DetectorBackend::Tradition:
+        return;
     case DetectorBackend::Cuda:
 #ifdef IMCA_WITH_TENSORRT_RTX
         backend_ = std::make_unique<TensorRtBackend>(config);
@@ -264,6 +268,7 @@ const char* ArmorPoseDetector::backend_name() const {
 }
 
 void ArmorPoseDetector::warm_up() {
+    if (config_.backend == DetectorBackend::Tradition) return;
     // 用全零输入提前推理一次，把后端初始化和模型分配移到首帧处理前。
     const int shape[] = {1, 3, config_.input_size.height, config_.input_size.width};
     const cv::Mat blob(4, shape, CV_8U, cv::Scalar::all(0));
@@ -275,6 +280,7 @@ void ArmorPoseDetector::prepare(const cv::Mat& bgr, PreparedInput& input, Detect
     if (bgr.empty() || bgr.type() != CV_8UC3) {
         throw std::invalid_argument("ArmorPoseDetector::prepare expects a non-empty CV_8UC3 BGR image");
     }
+    if (config_.backend == DetectorBackend::Tradition) return;
     auto started = Clock::now();
     make_letterbox(bgr, input);
     timings.letterbox_ms = elapsed_ms(started);
@@ -289,6 +295,35 @@ void ArmorPoseDetector::prepare(const cv::Mat& bgr, PreparedInput& input, Detect
 std::vector<ArmorDetection> ArmorPoseDetector::infer(
     const cv::Mat& bgr, const PreparedInput& input, DetectorTimings& timings) {
     const auto started = Clock::now();
+    if (config_.backend == DetectorBackend::Tradition) {
+        timings.forward_started = started;
+        tradition::Config tcfg;
+        tcfg.target_color = config_.light_bar.target_color == 1 ? tradition::Color::Red
+                          : config_.light_bar.target_color == 2 ? tradition::Color::Blue
+                                                                : tradition::Color::Any;
+        tcfg.min_length = config_.tradition_min_length_px;
+        tcfg.min_value = config_.tradition_min_value;
+        tcfg.side_min_value = config_.tradition_side_min_value;
+        const auto plates = tradition::detect(bgr, tcfg);
+        timings.forward_finished = Clock::now();
+        std::vector<ArmorDetection> detections;
+        detections.reserve(plates.size());
+        for (const auto& plate : plates) {
+            const float confidence = 1.0F / (1.0F + plate.cost);
+            if (!std::isfinite(confidence) || confidence < config_.confidence_threshold) {
+                continue;
+            }
+            auto& d = detections.emplace_back();
+            d.keypoints = plate.corners;
+            d.box = cv::boundingRect(cv::Mat(d.keypoints)) & cv::Rect({}, bgr.size());
+            d.confidence = confidence;
+            d.geometric_candidate = true;
+            d.light_refined = true;
+            d.light_color = plate.color;
+        }
+        timings.decode_ms = elapsed_ms(timings.forward_finished);
+        return detections;
+    }
     backend_->set_input(input.blob_);
     timings.forward_started = Clock::now();
     timings.set_input_ms = elapsed_ms(started, timings.forward_started);
@@ -340,7 +375,12 @@ void draw_armor_detections(cv::Mat& bgr, const std::vector<ArmorDetection>& dete
                      style.prediction_color, style.line_width, cv::LINE_AA);
             cv::circle(bgr, point, style.point_radius, style.observation_color, cv::FILLED, cv::LINE_AA);
         }
-        const std::string label = cv::format("armor %.2f", detection.confidence);
+        const std::string label = detection.armor_class != ArmorClass::Unknown
+            ? cv::format("%s %.2f",
+                         detection.class_label.empty() ? armor_class_name(detection.armor_class)
+                                                       : detection.class_label.c_str(),
+                         detection.class_confidence)
+            : cv::format("armor %.2f", detection.confidence);
         cv::putText(bgr, label, detection.box.tl() + cv::Point(0, -style.label_gap),
                     cv::FONT_HERSHEY_SIMPLEX, style.detection_font_scale, style.prediction_color, style.line_width, cv::LINE_AA);
     }

@@ -34,6 +34,8 @@ add_library(imca_vision_core STATIC
     src/frame_recording.cpp
     src/control_scheduler.cpp
     observation/armor_pose_detector.cpp
+    observation/armor_classifier.cpp
+    tradition/detector.cpp
     observation/armor_pose_decode.cpp
     observation/light_bar_refinement.cpp
     observation/light_bar_detection.cpp
@@ -42,6 +44,9 @@ add_library(imca_vision_core STATIC
     observation/observation_pipeline.cpp
     src/plate_association.cpp
     src/robot_tracker.cpp
+    src/target_tracker.cpp
+    src/track_pool.cpp
+    src/decision_engine.cpp
     src/model_view.cpp
     src/xyz_mpc.cpp
     src/xyz_preview.cpp
@@ -88,9 +93,6 @@ if(IMCA_WITH_TENSORRT_RTX)
     target_link_libraries(tensorrt_inference_test PRIVATE imca_vision_core)
 endif()
 
-if(NOT IMCA_WITH_TENSORRT_RTX AND NOT IMCA_WITH_OPENVINO)
-    message(FATAL_ERROR "Enable IMCA_WITH_TENSORRT_RTX or IMCA_WITH_OPENVINO for inference")
-endif()
 
 add_library(imca_camera STATIC camera/capture_frame_reader.cpp)
 target_include_directories(imca_camera PUBLIC include ${OpenCV_INCLUDE_DIRS} PRIVATE "${MVSDK_INCLUDE_DIR}")
@@ -132,6 +134,7 @@ if(BUILD_TESTING)
     add_vision_test(aim_reference_test "${vision_config}")
     add_vision_test(control_scheduler_test "${vision_config}")
     add_vision_test(armor_decode_test)
+    add_vision_test(tradition_test "${vision_config}")
     add_vision_test(frame_recording_test)
     add_vision_test(light_detection_test "${vision_config}" "${PROJECT_SOURCE_DIR}/tests/fixtures/oblique_strips.png")
     set_target_properties(camera_projection_test PROPERTIES EXCLUDE_FROM_ALL FALSE)
@@ -139,4 +142,7 @@ if(BUILD_TESTING)
     add_vision_test(pnp_yaw_test)
     add_vision_test(observation_pipeline_test "${vision_config}")
     add_vision_test(tracking_handover_test "${vision_config}")
+    add_vision_test(armor_classifier_test "${vision_config}")
+    add_vision_test(outpost_tracker_test "${vision_config}")
+    add_vision_test(decision_pipeline_test "${vision_config}")
 endif()

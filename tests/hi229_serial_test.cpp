@@ -60,9 +60,20 @@ std::array<std::uint8_t, Hi229Pose::frame_size> packet(float timestamp) {
             0, 0, 0xe0, 0x40, 0, 0, 0x00, 0x41, 0, 0, 0x10, 0x41,
             std::uint8_t(bits), std::uint8_t(bits >> 8),
             std::uint8_t(bits >> 16), std::uint8_t(bits >> 24)};
-    const auto sum = std::bit_cast<std::uint32_t>(211.0f);
+    // roll = -2.5 按 0 计，时间戳不参与：170 + 1 + 0 + 3 + 4 + 5 + 6 + 7 + 8 + 9。
+    const auto sum = std::bit_cast<std::uint32_t>(213.0f);
     for (int i = 0; i < 4; ++i) result[44+i] = std::uint8_t(sum >> (8*i));
     return result;
+}
+
+void check_measurements(const Hi229Pose& pose) {
+    // 按反馈帧的字节偏移核对命名字段，不依赖结构体成员的声明顺序。
+    check(pose.olj_pitch == 1.0f && pose.olj_roll == -2.5f && pose.olj_yaw == 3.25f,
+          "angle mapping at offsets 4, 8, 12");
+    check(pose.jsd_pitch == 4 && pose.jsd_roll == 5 && pose.jsd_yaw == 6,
+          "angular velocity mapping at offsets 16, 20, 24");
+    check(pose.a_pitch == 7 && pose.a_roll == 8 && pose.a_yaw == 9,
+          "angular acceleration mapping at offsets 28, 32, 36");
 }
 
 void captured_frame() {
@@ -75,8 +86,8 @@ void captured_frame() {
         port.send(std::span(frame).first(i));
         check(!serial.read_pose(pose, 2), "incomplete STM32 frame");
         port.send(std::span(frame).subspan(i));
-        check(serial.read_pose(pose, 500) && pose.olj_pitch == 1.0f && pose.olj_yaw == -2.5f &&
-              pose.olj_roll == 3.25f && pose.timestamp == 83724.0f, "STM32 frame mismatch");
+        check(serial.read_pose(pose, 500) && pose.timestamp == 83724.0f, "STM32 frame mismatch");
+        check_measurements(pose);
     }
 }
 
@@ -97,16 +108,16 @@ void framing() {
     tail.insert(tail.end(), following.begin(), following.end());
     a.send(tail);
     check(first.read_pose(pose, 500), "fragmented frame missing");
-    check(pose.head == 0xaa && pose.olj_pitch == 1 && pose.olj_yaw == -2.5f && pose.olj_roll == 3.25f &&
-          pose.jsd_pitch == 4 && pose.jsd_yaw == 5 && pose.jsd_roll == 6 &&
-          pose.a_pitch == 7 && pose.a_yaw == 8 && pose.a_roll == 9 &&
-          pose.timestamp == 123.5f, "wire layout");
+    check(pose.head == 170.0f && pose.timestamp == 123.5f, "wire layout");
+    check_measurements(pose);
     check(first.read_pose(pose, 500) && pose.timestamp == 11, "second frame required another write");
     check(!first.read_pose(pose, 0), "duplicate frame");
 
     auto bad = packet(12);
     bad[38] = 0xc0;
-    bad[39] = 0x7f;  // a_roll = NaN
+    bad[39] = 0x7f;  // a_yaw = NaN
+    a.send(bad);
+    bad = packet(12);
     bad[46] = 0xc0;
     bad[47] = 0x7f;  // NaN checksum
     a.send(bad);
@@ -116,6 +127,9 @@ void framing() {
     a.send(bad);
     bad = packet(12);
     bad.back() ^= 1;  // 校验和错误
+    a.send(bad);
+    bad = packet(12);
+    bad[46] = 0x53;  // 211.0f：错误地将 -2.5 按 -2 累加。
     a.send(bad);
     a.send(packet(13));
     check(first.read_pose(pose, 500) && pose.timestamp == 13, "invalid frame published or sync lost");
@@ -154,8 +168,8 @@ void history() {
     check(!serial.pose_at(before, 1s), "matched a future sample");
     const auto prior = serial.pose_at(capture, 1s);
     const auto reset = serial.bracket_at(capture, 1s);
-    check(reset && !reset->after, "interpolation across device reset");
-    check(prior && prior->timestamp == 987654.5f, "later sample replaced capture-time pose");
+    check(!reset && !prior, "old history survived device reset");
+    check(!serial.pose_at(Clock::now(), 1s), "unconfirmed reset anchor published");
     check(!serial.pose_at(Clock::now() + 1s, 50ms), "stale sample reused");
 
     std::vector<std::uint8_t> burst;
@@ -175,6 +189,55 @@ void history() {
     for (std::uint32_t i = 98; i <= 100; ++i)
         check(serial.read_pose(pose, 0) && pose.timestamp == i, "ring overflow or FIFO order");
     check(!serial.read_pose(pose, 0), "unbounded history");
+}
+
+void clock_segments() {
+    PseudoTerminal port;
+    Hi229Serial serial({port.device()});
+    const auto at = [](const Hi229Pose& p) {
+        return Clock::time_point{std::chrono::nanoseconds(p.synchronized_ns)};
+    };
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(3 * Hi229Pose::frame_size);
+    for (float t : {1000.f, 0.f, 1.f}) {
+        const auto frame = packet(t);
+        bytes.insert(bytes.end(), frame.begin(), frame.end());
+    }
+    port.send(bytes);
+    Hi229Pose old, a, b;
+    check(serial.read_pose(old, 500) && serial.read_pose(a, 500) && serial.read_pose(b, 500),
+          "raw reset frames missing");
+    check(old.timestamp == 1000 && a.timestamp == 0 && b.timestamp == 1 &&
+          b.received_ns == old.received_ns && at(b) - at(a) == 1ms, "reset batch spacing");
+    Hi229Serial::Diagnostics d;
+    const auto pair = serial.bracket_at(at(a) + 500us, 5ms, &d);
+    check(pair && pair->before.timestamp == 0 && pair->after && pair->after->timestamp == 1 &&
+          d.clock_reset_count == 1 && d.timestamp_regression_count == 1 &&
+          d.latest && d.latest->timestamp == 1, "new segment not recovered");
+    check(!serial.pose_at(at(a) - 1ns, 1s), "pre-reset sample reused");
+
+    auto receive = [&](float t) {
+        port.send(packet(t));
+        Hi229Pose p;
+        check(serial.read_pose(p, 500) && p.timestamp == t, "missing clock sample");
+        return p;
+    };
+    const auto zero = receive(0);
+    const auto duplicate = receive(0);
+    check(at(zero) == at(duplicate) && !serial.bracket_at(Clock::now(), 1s, &d) &&
+          d.clock_reset_count == 2 && d.timestamp_regression_count == 2 &&
+          d.latest && d.latest->timestamp == 0, "duplicate confirmed reset");
+    const auto recovered = receive(1);
+    check(serial.pose_at(at(recovered), 1ms) && !serial.pose_at(at(b), 1s),
+          "cross-batch segment isolation");
+    const auto jump = receive(4294967296.f);
+    check(!serial.bracket_at(at(jump), 1s, &d) && d.clock_reset_count == 3 &&
+          d.timestamp_regression_count == 2, "forward clock jump");
+    receive(0);
+    check(!serial.bracket_at(Clock::now(), 1s, &d) && d.clock_reset_count == 4 &&
+          d.timestamp_regression_count == 3, "assumed integer wrap for float timestamp");
+    const auto last = receive(2);
+    check(serial.pose_at(at(last), 1ms).has_value(), "no recovery after wrap-like regression");
 }
 
 void synchronized_history() {
@@ -213,11 +276,11 @@ void orientation() {
             check(std::abs(actual[i] - expected[i]) < 1e-12, "Euler angle conversion");
     };
     verify({}, {1, 0, 0, 0});
-    verify({-90, 0, 0}, {s, 0, -s, 0});
-    verify({90, 0, 0}, {s, 0, s, 0});
-    verify({0, 90, 0}, {s, 0, 0, s});
-    verify({0, 0, 90}, {s, s, 0, 0});
-    verify({-90, 90, 90}, {0, s, 0, s});
+    verify({.olj_pitch = -90}, {s, 0, -s, 0});
+    verify({.olj_pitch = 90}, {s, 0, s, 0});
+    verify({.olj_yaw = 90}, {s, 0, 0, s});
+    verify({.olj_roll = 90}, {s, s, 0, 0});
+    verify({.olj_pitch = -90, .olj_yaw = 90, .olj_roll = 90}, {0, s, 0, s});
 }
 }  // namespace
 
@@ -226,6 +289,7 @@ int main() {
         captured_frame();
         framing();
         history();
+        clock_segments();
         synchronized_history();
         orientation();
     } catch (const std::exception& e) {

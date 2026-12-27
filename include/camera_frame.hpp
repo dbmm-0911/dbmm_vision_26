@@ -63,6 +63,13 @@ struct CameraFrame {
     std::optional<CameraPose> camera_pose;
     std::optional<CameraPose> muzzle_pose;
     std::optional<GimbalMotion> motion;
+    // 同一次历史查询的诊断快照。即使没有匹配到姿态，也保留最近的串口样本。
+    std::uint32_t camera_ticks_100us = 0;
+    std::uint64_t clock_reset_count = 0;
+    std::uint64_t timestamp_regression_count = 0;
+    float latest_imu_device_ms = 0;
+    std::uint64_t latest_imu_received_ns = 0;
+    std::uint64_t latest_imu_mapped_ns = 0;
 };
 
 }  // namespace ekf

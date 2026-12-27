@@ -62,6 +62,7 @@ bool CameraFrameReader::try_get_frame(CameraFrame& frame) {
     frame.processing_started = Clock::now();
     const auto wall = std::chrono::system_clock::now();
     frame.captured_at = capture_clock_.map(info.uiTimeStamp, frame.processing_started);
+    frame.camera_ticks_100us = info.uiTimeStamp;
     frame.capture_wait_ms = std::chrono::duration<double,std::milli>(frame.processing_started-acquisition_started).count();
     frame.timestamp_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         wall.time_since_epoch() - (frame.processing_started - frame.captured_at)).count());
@@ -91,8 +92,14 @@ bool CameraFrameReader::try_get_frame(CameraFrame& frame) {
     // IMU 与相机刚性连接。转换后查询历史，利用转换期间到达的后样本。
     // T_camera = T_imu + offset。只移动查询时刻，保留原始串口历史和实时反馈。
     const auto query = frame.captured_at - config_.imu_to_camera_offset;
-    if (query <= Clock::time_point{}) return true;
-    if (const auto samples = imu_->bracket_at(query, config_.serial_max_age)) {
+    io::Hi229Serial::Diagnostics diagnostics;
+    const auto samples = imu_->bracket_at(query, config_.serial_max_age, &diagnostics);
+    frame.clock_reset_count = diagnostics.clock_reset_count;
+    frame.timestamp_regression_count = diagnostics.timestamp_regression_count;
+    frame.latest_imu_device_ms = diagnostics.latest ? diagnostics.latest->timestamp : 0;
+    frame.latest_imu_received_ns = diagnostics.latest ? diagnostics.latest->received_ns : 0;
+    frame.latest_imu_mapped_ns = diagnostics.latest ? diagnostics.latest->synchronized_ns : 0;
+    if (samples) {
         const auto& pose = samples->before;
         const auto aligned = aligned_orientation(*samples, query);
         const auto query_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(

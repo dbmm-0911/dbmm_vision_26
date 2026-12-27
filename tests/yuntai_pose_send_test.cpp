@@ -123,6 +123,19 @@ void reconnect() {
         io::Hi229Pose pose;
         check(receiver.read_pose(pose, 500), "feedback after reconnect");
         check(pose.synchronized_ns == pose.received_ns, "stale time anchor");
+        io::Hi229Serial::Diagnostics diagnostics;
+        const auto match = receiver.bracket_at(io::Hi229Serial::Clock::now(), 1s, &diagnostics);
+        if (&terminal == &second) {
+            check(!match && diagnostics.clock_reset_count == 1 &&
+                  diagnostics.timestamp_regression_count == 0, "reconnect reused clock");
+            frame[42] = 0x80;
+            frame[43] = 0x3f;  // 1 ms
+            check(::write(terminal.master, frame.data(), frame.size()) == ssize_t(frame.size()), "recovery write");
+            check(receiver.read_pose(pose, 500) && receiver.pose_at(io::Hi229Serial::Clock::now(), 1s),
+                  "reconnect recovery");
+        } else {
+            check(match && diagnostics.clock_reset_count == 0, "initial connection invalid");
+        }
         std::filesystem::remove(path);
     };
     connect(first);

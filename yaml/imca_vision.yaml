@@ -7,7 +7,7 @@ camera_input:
   poll_interval_ms: 1  # 无新图像时的轮询间隔。
   serial_device: "/dev/ttyACM0"  # 云台反馈与控制共用串口。
   serial_baud: 115200  # 115200、8N1、无流控。
-  serial_buffer_capacity: 64  # 姿态历史缓冲帧数。
+  serial_buffer_capacity: 256  # 姿态历史缓冲帧数。
   serial_send_buffer_capacity: 8  # 待发控制帧缓冲数。
   imu_to_camera_offset_ms: 0.0  # 同一事件的相机时间减 IMU 时间。相机晚 7 ms 填 7，早 3 ms 填 -3。
   serial_max_age_ms: 50  # 相机取图时允许的姿态最大年龄。
@@ -15,13 +15,13 @@ camera_input:
 detector:
   backend: "tradition"  # tradition 传统红/蓝灯条识别（遵循 light_bar.target_color），cuda 使用 TensorRT RTX，openvino 使用 CPU。
   tradition_min_length_px: 20.0  # 传统后端最小灯条像素长度；远距离前哨站（>4.3m）可适当下调至 12–15。
-  tradition_min_value: 175  # 传统后端主提取 HSV-V 下限；降低相机曝光时可同步调低。
+  tradition_min_value: 150  # 传统后端主提取 HSV-V 下限（配合 2 ms 低曝光适当下调）。
   tradition_side_min_value: 75  # 传统后端侧视弱灯条局部重检 HSV-V 下限。
   cuda_engine_path: "../models/armor_yolo11n_pose_960_fp16_rtx.engine"  # 精度由 engine 决定。
   model_path: "../models/armor_yolo11n_pose_960_fp16.onnx"  # OpenVINO 的 ONNX 或 IR XML 文件。
   input_width: 960  # 模型输入宽度，像素。须与模型/引擎静态输入相符，增大通常提升小目标细节但增加推理耗时。
   input_height: 960  # 模型输入高度，像素。与宽度共同确定计算量，画面会等比缩放并补边。
-  confidence_threshold: 0.50  # 候选框最低置信度，范围 0–1。调高会减少低置信度误检，也可能漏掉远处或模糊装甲板。
+  confidence_threshold: 0.35  # 候选框最低置信度，范围 0–1；传统后端下调以保留斜视角前哨站板（后端由分类器+PnP把关）。
   nms_threshold: 0.45  # NMS 框重叠阈值，范围 0–1。调低会更积极地合并重叠框，过低可能把相邻目标合并。
 
 light_bar:
@@ -81,6 +81,15 @@ pnp:
   min_keypoint_confidence: 0.25  # 单个角点最低网络置信度，范围 0–1。调高可过滤不可靠姿态输入，可能减少可用观测。
   max_reprojection_error_px: 5.0  # PnP 解算后的加权重投影误差上限，像素。调低更严格，过低会丢弃有噪声但有效的检测。
   min_armor_area_px: 16.0  # 图像四边形最低面积，像素平方。调高可减少远距离退化解。
+  # 四板车与前哨站 PnP 解耦参数（按分类类别自动选用）：
+  vehicle_pitch_prior_enabled: 0  # 四板车是否启用软安装倾角（+15°）IPPE 选支先验；平地打车可置 1 抑制近正对翻面。
+  vehicle_pitch_prior_sigma_rad: 0.22  # 四板车软倾角先验标准差（弧度，约 12.6°），放宽以兼容上下坡。
+  position_noise_floor_m: 0.003  # 四板车 PnP 位置观测噪声下限（米）。
+  rotation_noise_floor_rad: 0.025  # 四板车 PnP 旋转观测噪声下限（弧度），适度放宽以抑制高速小陀螺卡方误拒。
+  outpost_yaw_only_enabled: 1  # 前哨站固定直立于地面且安装倾角恒为 -15°，开启重力约束偏航拟合以抑制俯仰抖动。
+  outpost_pitch_prior_sigma_rad: 0.12  # 前哨站安装倾角（-15°）IPPE 选支先验标准差（弧度）。
+  outpost_position_noise_floor_m: 0.010  # 前哨站 PnP 位置观测噪声下限（米）。
+  outpost_rotation_noise_floor_rad: 0.05  # 前哨站 PnP 旋转观测噪声下限（弧度）。
 
 camera:
   intrinsics_file: "../camera/mindvision_intrinsics.yml"  # 相对本配置文件，分辨率须与取图一致。
@@ -103,14 +112,14 @@ tracker:
   slot_azimuth_deg: [0.0, 90.0, 180.0, -90.0]  # 四槽安装方位角，度。按底盘水平面 +X 起算，按模型实际安装朝向调整。
   slot_mount_pitch_deg: [15.0, 15.0, 15.0, 15.0]  # 板面安装俯仰角，度，顺序与槽位一致。正值使板顶向车体中心倾斜。
   initial_slot: 0  # 第一块可靠观测所属槽位先验，范围 0–3。检测器无类别时尤为重要，错误先验会令初始底盘姿态/位置产生系统偏差。
-  geometry_mean: [0.212, 0.0, 0.014]  # 几何先验 [组0半径, 组1相对半径差, 组1相对高度差]，米。按机器人模型实测值调整。
-  geometry_stddev: [0.030, 0.020, 0.020]  # 上述三项几何先验的标准差，米。增大表示几何尺寸不确定性更高、滤波更愿意由观测修正。
-  velocity_stddev: [0.40, 0.40, 0.10]  # 初始 XYZ 速度标准差，米/秒。初始运动未知时适当增大。
+  geometry_mean: [0.24, 0.0, 0.0]  # 通用无偏几何先验 [组0半径, 组1相对半径差, 组1相对高度差]，米（覆盖常见 RM 步兵/哨兵）。
+  geometry_stddev: [0.050, 0.040, 0.040]  # 上述三项几何先验的标准差，米（适当放宽，双板同框时由 EKF 在线收敛至对手真实尺寸）。
+  velocity_stddev: [0.80, 0.80, 0.15]  # 初始 XYZ 速度标准差，米/秒（适配四板车平移起速）。
   acceleration_stddev: [1.00, 1.00, 0.30]  # 初始 XYZ 加速度标准差，米/秒²。增大会允许更快响应速度变化，也会扩大预测不确定性。
-  divergence_yaw_rate_radps: 12.0  # 持续 100 ms 超限或达到 1.5 倍时清除跟踪，下一有效帧重新初始化。
+  divergence_yaw_rate_radps: 18.0  # 持续 100 ms 超限或达到 1.5 倍时清除跟踪（放宽以兼容高速小陀螺）。
   yaw_rate_stddev: [8.00, 3.00]  # 初始偏航角速度、角加速度标准差，分别为 rad/s、rad/s²。
-  translation_jerk_density: [2.0, 2.0, 0.2]  # XYZ 平移的连续白噪声加加速度密度。增大会提升运动机动时的跟随能力，同时扩大预测协方差。
-  yaw_jerk_density: 50.0  # 偏航角加加速度噪声密度。调大有利于快速转向时跟随，调小则使角运动更平滑。
+  translation_jerk_density: [5.0, 5.0, 0.3]  # XYZ 平移的连续白噪声加加速度密度（适配四板车横移/急停机动）。
+  yaw_jerk_density: 25.0  # 偏航角加加速度噪声密度（压低角加速度噪声以减轻小陀螺前向预测过冲）。
   measurement_stddev: [0.030, 0.030, 0.030, 0.18]  # 无逐观测协方差时的位置/方位噪声；实际PnP采用像素尺度与视线方向构造的各向异性位置协方差。
   orientation_stddev: [0.18, 0.18, 0.18]  # 完整 PnP 旋转向量 XYZ 标准差，弧度，按跟踪坐标轴排列。调大将降低完整姿态观测对状态的影响。
   initial_tilt_stddev_deg: [15.0, 15.0]  # 初始底盘俯仰、横滚角标准差，度。仅用方位角初始化时生效，反映初始倾斜未知程度。
@@ -131,9 +140,9 @@ tracker_outpost:
   geometry_stddev: [0.010, 0.005, 0.005]
   velocity_stddev: [0.02, 0.02, 0.02]  # 前哨站中心静止，压低平移先验速度/加速度与过程噪声。
   acceleration_stddev: [0.02, 0.02, 0.02]
-  yaw_rate_stddev: [4.00, 1.00]
+  yaw_rate_stddev: [4.00, 0.15]
   translation_jerk_density: [0.005, 0.005, 0.002]
-  yaw_jerk_density: 5.0  # 近似匀速旋转（官方 0.8π ≈ 2.513 rad/s）。
+  yaw_jerk_density: 0.2  # 匀速旋转（官方 0.8π ≈ 2.513 rad/s），压低盲区角加速度漂移。
   initial_tilt_stddev_deg: [3.0, 3.0]
   tilt_noise_density: [0.0001, 0.0001]
   min_radius_m: 0.20
@@ -143,53 +152,66 @@ association:
   chi_square_limits: [11.345, 13.277, 15.086, 16.812, 18.475, 20.090, 21.666,
                       23.209, 24.725, 26.217, 27.688, 29.141, 30.578, 32.000,
                       33.409, 34.805, 36.191, 37.566, 38.932, 40.289, 41.638, 42.980] # 观测创新卡方门限，依次对应 3–24 维，约 99% 置信范围。调大更宽松、关联更多但误匹配风险上升。
-  yaw_gate_deg: 45.0  # 单个观测与槽位预测的法向方位角最大差，度。调小能排除方向不符的槽位。
-  min_view_cosine: -0.20  # 外法向与指向相机视线的余弦门限，用于剔除背面观测。调高会更严格要求正面可见。
+  yaw_gate_deg: 45.0  # 四板车单个观测与槽位预测的法向方位角最大差，度。调小能排除方向不符的槽位。
+  min_view_cosine: -0.20  # 四板车外法向与指向相机视线的余弦门限，用于剔除背面观测。调高会更严格要求正面可见。
   unmatched_observation_cost: 12.0  # 观测不分配给任何槽位的代价。调大更倾向于接受匹配，调小会更愿意丢弃可疑观测。
   unmatched_slot_cost: 0.0  # 槽位没有观测时的代价。调大更倾向于为槽位寻找匹配，需结合未匹配观测代价调节。
   min_single_likelihood_ratio: 3.0  # 单一观测竞争槽位的最低似然比。调大后若槽位判断不够明确，就拒绝这条单独匹配。
 
+association_outpost:
+  # 前哨站独立关联门限（继承 association，缺省项自动沿用上方四板车配置，调四板车互不影响）。
+  yaw_gate_deg: 45.0
+  min_view_cosine: -0.20
+  unmatched_observation_cost: 12.0
+  unmatched_slot_cost: 0.0
+  min_single_likelihood_ratio: 3.0
+
 gimbal:
   enabled: 1  # 实机通过串口发送 pitch、yaw（度，抬头为负）。
-  horizon: 40  # 400 ms 预测时域
+  horizon: 15  # 150 ms 预测时域（避免长时域“抄近道等板”，加快切板主动追随并降低树莓派求解耗时）
   dt: 0.01
-  control_period_seconds: 0.001
+  control_period_seconds: 0.004  # 250 Hz 控制周期（消除树莓派 ActuatorMpc 500 Hz 下 4-6 ms 抖动超时）
   max_rate_radps: [8.290313946973065, 8.290313946973065]  # yaw、pitch，475°/s
-  max_acceleration_radps2: [190.0, 65.0]
+  max_acceleration_radps2: [190.0, 120.0]  # 放宽 Pitch 建模加速度上限，避免实机角速度脉冲触发 axis=1 QP 不可行
   # 当前固定底座，串口 IMU 零位须与机械中位一致。
   yaw_limits_deg: [-90.0, 90.0]
   pitch_limits_deg: [-40.0, 40.0]
   position_deadband_deg: [0.09, 0.09]
-  angle_weight: 80.0
+  angle_weight: 120.0
   rate_weight: 1.0
-  acceleration_weight: 0.005
+  acceleration_weight: 0.002
   max_iterations: 600
   tolerance: 1.0e-5
   min_target_distance_m: 0.2
   feedback_filter_seconds: 0.06  # 平移速度及缺少串口运动数据时差分角速度的滤波时间常数。
-  command_delay_seconds: 0.03  # 仅旧控制器额外提前量；actuator.enabled=1 时不重复叠加。
+  command_delay_seconds: 0.08  # 仅旧控制器额外提前量；actuator.enabled=1 时不重复叠加。
   timeout_seconds: 0.2  # 反馈或有效目标观测超过此时间时停止跟随。
 
   aim:
+    # 四板车默认选板与瞄准策略（90° 四板小陀螺适当提高 min_view_cosine 提前切板，减少大角度回甩）。
     plate_tracking: 1  # 预测命中时刻的装甲板，按朝向和切换惩罚选板。
     ballistic: 0
     projectile_speed_mps: 25.0
     gravity_mps2: 9.81
     max_flight_seconds: 3.0
     intercept_tolerance_m: 0.001
+    min_view_cosine: 0.35
+    switch_penalty_m: 0.08
+  aim_outpost:
+    # 前哨站独立选板策略（继承 aim，120° 三板保持低余弦 0.15 以充分覆盖可见弧段）。
     min_view_cosine: 0.15
     switch_penalty_m: 0.08
   actuator:
-    enabled: 0  # 角度命令闭环模型 MPC；以下参数为待辨识初值。
-    angle_gain_per_second: [50.0, 50.0]
-    rate_time_constant_seconds: [0.02, 0.02]
-    input_delay_seconds: 0.006  # MPC 内显式传播待生效命令，支持非整数控制周期。
+    enabled: 1  # 启用基于实机无重滤波阶跃辨识的 ActuatorMpc（显式传播 32 ms 死区延迟，消除 16 Hz 振铃）。
+    angle_gain_per_second: [30.0, 30.0]  # 取消电控重滤波后云台本体闭环带宽显著提高（峰值速度 >370°/s）。
+    rate_time_constant_seconds: [0.015, 0.015]  # 速度环时间常数 (s)。
+    input_delay_seconds: 0.032  # 实测静止起步死区延迟精确为 32 ms（0.792→0.824s、0.495→0.527s 两次一致）。
 
 display:
   show_gimbal_mpc: 1  # 预览模式默认计算并叠加云台 MPC 轨迹，不发送指令。
   show_xyz_mpc: 0  # 显示 XYZ 三维 EKF 预测及 MPC 轨迹，20 Hz、预测 1 秒。
   single_window: 1  # 是否只显示模型叠加窗口，1 为单窗口，0 为检测/叠加/空白模型多窗口。单窗口可减少 GUI 绘制开销。
-  max_refresh_hz: 0  # 显示刷新上限，赫兹。0 表示每帧都刷新，设为正数可降低显示负载但画面更新率下降。
+  max_refresh_hz: 10  # 显示刷新上限，赫兹；树莓派限频 10 Hz 避免 X11 imshow 拖低跟踪帧率。
   width: 850  # 模型窗口宽度，显示像素。只改变窗口大小，不改变相机图像和投影坐标。
   height: 650  # 模型窗口高度，显示像素。与 width 一起调整窗口比例和观察尺寸。
   background_bgr: [0, 0, 0]  # 空白模型视图背景色，BGR 顺序，范围 0–255。
@@ -209,13 +231,16 @@ track_pool:
   max_tracks: 4  # 多目标跟踪池上限（低算力 CPU 上同时最多维护 4 条独立 EKF 轨）。
   confirm_hits: 3  # 新生轨连续命中 3 帧后转为 Confirmed，过滤单帧干扰/误分类。
   tentative_timeout_s: 0.12  # 待确认轨失配超时（秒）。
-  coast_timeout_s: 0.20  # 已确认轨最大遮挡滑行时长（秒）。
+  coast_timeout_s: 0.20  # 普通车辆已确认轨最大遮挡滑行时长（秒）。
+  outpost_coast_timeout_s: 0.50  # 前哨站轨池跨换板盲区保活时长（秒）；云台仍严格按 decision 0.15/0.20 s 停控。
   max_match_position_error_m: 0.45  # 跨轨观测归属单板 3D 距离硬门限（米）。
   spawn_cluster_distance_m: 0.70  # 未认领同类观测聚类起轨间距上限（米）。
+  same_plate_spawn_suppress_distance_m: 0.25  # 距在锁主轨可见预测板心小于此距离时抑制同位新建竞品轨（米）。
   duplicate_merge_distance_m: 0.22  # 同位重轨判重间距上限（米）。
   duplicate_merge_frames: 2  # 连续重轨帧数达到后裁剪弱轨。
   confirmed_cost_bonus: 1.5  # 观测归属时给予已确认轨的代价优先量。
   primary_cost_bonus: 0.5  # 观测归属时给予当前主锁轨的代价优先量。
+  protect_default_primary: 0  # 1: 将同位防重轨与主轨合并保护同时开放给在锁四板车主轨；0: 仅保护前哨站主轨。
 
 decision:
   # 默认固定采用前哨站绝对高优（OutpostPriority），前哨站彻底丢失后才切其他目标。
@@ -229,8 +254,10 @@ decision:
   sticky_bonus: 6.0  # 在锁目标粘性加分，防止双目标边缘抖动。
   switch_hold_seconds: 0.18  # 挑战者连续胜出达到该时长才切目标。
   switch_cooldown_seconds: 0.30  # 主动切目标后冷却期（秒）。
-  acquire_coast_limit_s: 0.15  # 未锁相阶段最大遮挡滑行时长（秒）。
-  lock_coast_limit_s: 0.20  # 锁相阶段最大遮挡滑行时长（秒）。
+  acquire_coast_limit_s: 0.15  # 四板车未锁相阶段最大遮挡滑行时长（秒）。
+  lock_coast_limit_s: 0.20  # 四板车锁相阶段最大遮挡滑行时长（秒）。
+  outpost_acquire_coast_limit_s: 0.15  # 前哨站未锁相阶段最大遮挡滑行时长（秒），与四板车解耦。
+  outpost_lock_coast_limit_s: 0.20  # 前哨站锁相阶段最大遮挡滑行时长（秒），与四板车解耦。
   occlusion_shield_s: 0.20  # 短遮挡期内禁止非更高优先级目标抢锁（秒）。
 
 runtime:

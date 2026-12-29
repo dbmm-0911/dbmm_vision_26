@@ -99,6 +99,10 @@ bool CameraFrameReader::try_get_frame(CameraFrame& frame) {
     frame.latest_imu_device_ms = diagnostics.latest ? diagnostics.latest->timestamp : 0;
     frame.latest_imu_received_ns = diagnostics.latest ? diagnostics.latest->received_ns : 0;
     frame.latest_imu_mapped_ns = diagnostics.latest ? diagnostics.latest->synchronized_ns : 0;
+    frame.imu_history_count = diagnostics.history_count;
+    frame.imu_oldest_mapped_ns = diagnostics.oldest_mapped_ns;
+    frame.imu_oldest_age_ns = diagnostics.oldest_age_ns;
+    frame.imu_history_span_ns = diagnostics.history_span_ns;
     if (samples) {
         const auto& pose = samples->before;
         const auto aligned = aligned_orientation(*samples, query);

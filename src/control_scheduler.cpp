@@ -33,11 +33,12 @@ std::uint64_t ClockBridge::unixAt(std::uint64_t steady) const {
         throw std::invalid_argument("Invalid steady/Unix clock mapping");
     return unix_+(steady-steady_);
 }
-ControlScheduler::ControlScheduler(GimbalConfig config,Send send,ReadFeedback read_feedback)
-    :config_(config),send_(std::move(send)),read_feedback_(std::move(read_feedback)) {
+ControlScheduler::ControlScheduler(GimbalConfig config,Send send,ReadFeedback read_feedback,Observe observe)
+    :config_(config),send_(std::move(send)),read_feedback_(std::move(read_feedback)),observe_(std::move(observe)) {
     if(!send_) throw std::invalid_argument("Missing control transport");
     GimbalMpc validate(config_);
     AimReferenceGenerator validate_aim(config_.aim);
+    if(config_.outpost_aim){AimReferenceGenerator validate_outpost_aim(*config_.outpost_aim);}
     if(config_.actuator.enabled){ActuatorMpc validate_actuator(config_,config_.actuator);}
     worker_=std::jthread([this](std::stop_token token){run(token);});
 }
@@ -58,7 +59,8 @@ ControlReport ControlScheduler::report()const {std::lock_guard lock(mutex_);retu
 void ControlScheduler::run(std::stop_token token) {
     imca::configure_thread("CONTROL");
     GimbalFollower follower(config_);GimbalFeedback feedback(config_);ClockBridge bridge;
-    AimReferenceGenerator aiming(config_.aim);
+    AimReferenceGenerator aiming_default(config_.aim);
+    AimReferenceGenerator aiming_outpost(config_.outpost_aim.value_or(config_.aim));
     double previous_solve_ms=0;
     std::optional<ActuatorMpc> actuator;
     if(config_.actuator.enabled)actuator.emplace(config_,config_.actuator);
@@ -66,7 +68,7 @@ void ControlScheduler::run(std::stop_token token) {
     auto deadline=Clock::now();std::uint64_t feedback_ns=0,previous_tick=0,last_generation=0,skipped=0;
     bool active=false;
     std::ofstream csv;
-    auto reset=[&] {follower.reset();feedback.reset();feedback_ns=0;aiming.reset();if(actuator)actuator->reset();};
+    auto reset=[&] {follower.reset();feedback.reset();feedback_ns=0;aiming_default.reset();aiming_outpost.reset();if(actuator)actuator->reset();};
     auto halt=[&] {if(active){send_(unix_now(),{},-1);active=false;}reset();};
     try {
     if(const char* path=std::getenv("EKF_CONTROL_CSV");path&&*path){csv.open(path);if(!csv)throw std::runtime_error("Cannot open EKF_CONTROL_CSV");}
@@ -90,6 +92,8 @@ void ControlScheduler::run(std::stop_token token) {
             const auto latest_feedback = read_feedback_ ? read_feedback_() : std::optional<CameraFrame>{};
             const auto tick=Clock::now();const auto tick_ns=steady_now();
             ControlReport result;
+            result.tick_steady_ns=tick_ns;
+            if (input) result.source_sequence=input->sequence;
             result.tick_interval=previous_tick?(tick_ns-previous_tick)*1e-9:0;previous_tick=tick_ns;
             result.lateness=std::max(0.,std::chrono::duration<double>(tick-deadline).count());
             const auto wall = unix_now();
@@ -149,6 +153,7 @@ void ControlScheduler::run(std::stop_token token) {
                         feedback_age = (tick_ns-(orientation_ns ? orientation_ns : sample_ns))*1e-9;
                     }
                     result.feedback=feedback.state(feedback_age);
+                    result.feedback_valid=true;
 
                     auto observer=feedback.observer(feedback_age);
                     result.muzzle_assumed_camera=!input->camera.muzzle_origin.has_value();
@@ -157,6 +162,7 @@ void ControlScheduler::run(std::stop_token token) {
                     observer.position+=observer.velocity*lead;
                     const auto reference_time=now+std::uint64_t(std::llround(lead*1e9));
                     const auto reference_started=Clock::now();
+                    auto& aiming = (input->target_class == ArmorClass::Outpost) ? aiming_outpost : aiming_default;
                     result.aim=aiming.generate(input->target,input->frame_ns,reference_time,
                         config_.mpc.horizon,config_.mpc.dt,observer,result.feedback.angle[0], true);
                     result.reference_ms=std::chrono::duration<double,std::milli>(Clock::now()-reference_started).count();
@@ -239,6 +245,7 @@ void ControlScheduler::run(std::stop_token token) {
             const auto finished=Clock::now();
             if(deadline<=finished) {const auto missed=(finished-deadline)/period+1;skipped+=missed;deadline+=period*missed;}
             result.skipped_ticks=skipped;
+            if (observe_) observe_(result);
             if(csv)csv<<tick_ns<<','<<result.frame_ns<<','<<result.observation_ns<<','<<result.command_ns<<','<<result.sent_ns<<','
                 <<result.frame_age<<','<<result.observation_age<<','<<result.tick_interval<<','<<result.lateness<<','<<skipped<<','
                 <<(result.plan?result.plan->solve_ms:0)<<','<<result.reference_ms<<','<<result.control_ns<<','<<result.reference_start_ns<<','

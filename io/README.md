@@ -9,7 +9,7 @@
 | 数据方向 | 下位机 → 视觉主机 | 视觉主机 → 下位机 |
 | C++ 接口 | [`io::Hi229Serial`](yuntai_pose_receive.hpp) | [`io::YuntaiPoseSender`](yuntai_pose_send.hpp) |
 | 一帧 | 48 字节，含 12 个 float32 | 10 字节，含 pitch 和 yaw |
-| 默认缓冲 | 最近 64 帧，满时覆盖最早的历史帧 | 等待发送的 8 帧，满时覆盖最早的待发帧 |
+| 默认缓冲 | 最近 256 帧，满时覆盖最早的历史帧 | 等待发送的 8 帧，满时覆盖最早的待发帧 |
 
 跟随模式以 `O_RDWR` [打开并配置串口](serial_port.cpp)，收发线程共享同一文件描述符，各自维护缓冲。STM32 USB 虚拟串口实测约每毫秒接收一帧。默认 MPC 控制周期为 50 ms（20 Hz）。
 
@@ -66,7 +66,7 @@ cmake --build build --target yuntai_pose_receive -j
 
 ### 相机如何选帧
 
-[串口配置](../yaml/imca_vision.yaml) 位于 `camera_input` 段。收发共用 `serial_device` 和 `serial_baud`。接收历史 `serial_buffer_capacity` 默认 64 帧，发送队列 `serial_send_buffer_capacity` 默认 8 帧，匹配时限 `serial_max_age_ms` 默认 50 ms。
+[串口配置](../yaml/imca_vision.yaml) 位于 `camera_input` 段。收发共用 `serial_device` 和 `serial_baud`。接收历史 `serial_buffer_capacity` 默认 256 帧，发送队列 `serial_send_buffer_capacity` 默认 8 帧，匹配时限 `serial_max_age_ms` 默认 50 ms。
 
 相机、姿态和 EKF 共用 `steady_clock`。SDK 返回图像时记录 `processing_started`。用 MindVision 的 `uiTimeStamp`（每格 100 μs）恢复帧间隔，允许 500 ppm 正向漂移，并以最早到达时间约束偏移。支持 32 位回绕，计数重复或时间差异常（至少 250 ms）时重新锚定到返回时刻。映射结果直接作为相机主时间 T，即 `captured_at`。EKF 按 T 的差值更新。图像的 Unix 时间用于记录和展示。
 
@@ -158,7 +158,7 @@ AA 00 00 80 3F 00 00 20 C0 49
 
 int main() {
     auto port = std::make_shared<io::SerialPort>("/dev/ttyUSB0", 115200);
-    io::Hi229Serial rx(port, 64);
+    io::Hi229Serial rx(port, 256);
     io::YuntaiPoseSender tx(port, 8);
 
     io::Hi229Pose feedback;
@@ -169,3 +169,7 @@ int main() {
     return tx.flush(500) ? 0 : 1;
 }
 ```
+
+### IMU 历史诊断
+
+默认接收历史为 256 包，已有自定义 YAML 仍按其 serial_buffer_capacity 生效。每帧 JSON 和 IMCA_TRACK_TRACE 使用同一次查询锁内快照。imu_history_count 是当前连接已恢复时间段内仍保留的包数（含查询之后的包），imu_oldest_mapped_ns 是最老包映射的单调时钟纳秒，imu_oldest_age_ns 是查询减最老映射时间（负值表示查询早于整段历史），imu_history_span_ns 是最新减最老的纳秒跨度。无包、断连或恢复中四项均为 0，以包数区分单包零跨度。JSON 中纳秒值为十进制字符串，旧录制缺字段表示未知。50 ms 前样本年龄限制不变。

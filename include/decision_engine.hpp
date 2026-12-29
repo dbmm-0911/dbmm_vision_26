@@ -70,6 +70,8 @@ struct DecisionConfig {
     double switch_cooldown_seconds = 0.30; // 切目标后冷却期，避免来回切换
     double acquire_coast_limit_s = 0.15;   // 未锁相阶段允许的最大遮挡滑行时长（秒）
     double lock_coast_limit_s = 0.20;      // 锁相阶段允许的最大遮挡滑行时长（秒）
+    std::optional<double> outpost_acquire_coast_limit_s; // 前哨站未锁相滑行上限（缺省沿用 acquire_coast_limit_s）
+    std::optional<double> outpost_lock_coast_limit_s;    // 前哨站锁相滑行上限（缺省沿用 lock_coast_limit_s）
     double occlusion_shield_s = 0.20;      // 短遮挡期间禁止非更高优先级目标抢锁（秒）
 };
 

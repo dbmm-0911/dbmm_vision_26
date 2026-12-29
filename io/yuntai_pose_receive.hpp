@@ -42,7 +42,7 @@ struct Hi229Pose {
 struct Hi229SerialConfig {
     std::string device = "/dev/ttyACM0";
     int baud = 115200;
-    std::size_t buffer_capacity = 64;
+    std::size_t buffer_capacity = 256;
 };
 
 class Hi229Serial {
@@ -66,6 +66,11 @@ public:
         std::uint64_t clock_reset_count = 0;
         std::uint64_t timestamp_regression_count = 0;
         std::optional<Hi229Pose> latest;
+        // 当前可查询段。空段时以下值均为零，年龄为查询时间减最老映射时间。
+        std::size_t history_count = 0;
+        std::uint64_t oldest_mapped_ns = 0;
+        std::int64_t oldest_age_ns = 0;
+        std::uint64_t history_span_ns = 0;
     };
     std::optional<Bracket> bracket_at(Clock::time_point capture,
                                       std::chrono::nanoseconds max_age,

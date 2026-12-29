@@ -17,7 +17,7 @@ struct CameraInputConfig {
     std::chrono::milliseconds poll_interval{1};
     std::string serial_device = "/dev/ttyUSB0";
     int serial_baud = 115200;
-    std::size_t serial_buffer_capacity = 64;
+    std::size_t serial_buffer_capacity = 256;
     std::chrono::milliseconds serial_max_age{50};
     std::size_t serial_send_buffer_capacity = 8;
     // 同一事件的相机时间减去 IMU 时间，仅用于图像姿态匹配。
@@ -69,6 +69,10 @@ struct CameraFrame {
     std::uint64_t timestamp_regression_count = 0;
     float latest_imu_device_ms = 0;
     std::uint64_t latest_imu_received_ns = 0;
+    std::size_t imu_history_count = 0;
+    std::uint64_t imu_oldest_mapped_ns = 0;
+    std::int64_t imu_oldest_age_ns = 0;
+    std::uint64_t imu_history_span_ns = 0;
     std::uint64_t latest_imu_mapped_ns = 0;
 };
 

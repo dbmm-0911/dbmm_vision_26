@@ -30,17 +30,20 @@ PosePriors::PosePriors(const PnPConfig& config, const CameraTransform& camera,
                        std::optional<double> default_mount_pitch,
                        std::optional<double> outpost_mount_pitch)
     : default_mount_pitch_(default_mount_pitch),
-      outpost_mount_pitch_(outpost_mount_pitch) {
+      outpost_mount_pitch_(outpost_mount_pitch),
+      yaw_only_enabled_(config.yaw_only_enabled),
+      outpost_yaw_only_enabled_(config.outpost_yaw_only_enabled),
+      vehicle_pitch_prior_enabled_(config.vehicle_pitch_prior_enabled),
+      vehicle_pitch_prior_sigma_rad_(config.vehicle_pitch_prior_sigma_rad),
+      outpost_pitch_prior_sigma_rad_(config.outpost_pitch_prior_sigma_rad) {
     const auto inverse = camera.rotation.t();
     const bool has_support = yaw_support_tracker && yaw_support_tracker->initialized();
-    if (config.yaw_only_enabled && (!config.yaw_support_from_tracker || has_support)) {
-        yaw_.emplace();
-        yaw_->optical_from_level = config.yaw_support_from_tracker
+    yaw_support_allowed_ = (!config.yaw_support_from_tracker || has_support);
+    if (cv::checkRange(cv::Mat(inverse, false))) {
+        optical_from_level_ = (config.yaw_support_from_tracker && has_support)
             ? inverse * yaw_support_tracker->tilt_rotation() : inverse;
         if (has_support && !yaw_support_tracker->config().slots.empty()) {
-            yaw_->mount_pitch = yaw_support_tracker->config().slots.front().mount_pitch;
-        } else if (default_mount_pitch_) {
-            yaw_->mount_pitch = *default_mount_pitch_;
+            support_mount_pitch_ = yaw_support_tracker->config().slots.front().mount_pitch;
         }
     }
     if (!predict) return;
@@ -88,13 +91,36 @@ std::optional<ArmorPose> PosePriors::nearest(const ArmorDetection& detection) co
 }
 
 std::optional<YawConstraint> PosePriors::yaw_constraint(ArmorClass cls) const {
-    if (!yaw_) return std::nullopt;
-    YawConstraint out = *yaw_;
-    if (cls == ArmorClass::Outpost && outpost_mount_pitch_) {
+    if (!optical_from_level_) return std::nullopt;
+    if (cls == ArmorClass::Outpost) {
+        // 缺少 tracker_outpost 专用配置时不得借用普通车辆 +15° 倾角或强启前哨站拟合。
+        if (!outpost_mount_pitch_) return std::nullopt;
+        YawConstraint out{};
+        out.optical_from_level = *optical_from_level_;
         out.mount_pitch = *outpost_mount_pitch_;
-    } else if (cls != ArmorClass::Unknown && default_mount_pitch_) {
-        out.mount_pitch = *default_mount_pitch_;
+        out.prefer_pitch_branch = true;
+        out.pitch_prior_sigma_rad = outpost_pitch_prior_sigma_rad_;
+        out.refine_yaw = yaw_support_allowed_ && (yaw_only_enabled_ || outpost_yaw_only_enabled_);
+        return out;
     }
+    // 非前哨站目标：按配置独立决定是否启用软倾角选支先验与偏航精修。
+    const bool refine_yaw = yaw_only_enabled_ && yaw_support_allowed_;
+    const bool prefer_pitch = vehicle_pitch_prior_enabled_;
+    if (!refine_yaw && !prefer_pitch) return std::nullopt;
+    double mount_pitch = 15.0 * CV_PI / 180.0;
+    if (cls != ArmorClass::Unknown && default_mount_pitch_) {
+        mount_pitch = *default_mount_pitch_;
+    } else if (support_mount_pitch_) {
+        mount_pitch = *support_mount_pitch_;
+    } else if (default_mount_pitch_) {
+        mount_pitch = *default_mount_pitch_;
+    }
+    YawConstraint out{};
+    out.optical_from_level = *optical_from_level_;
+    out.mount_pitch = mount_pitch;
+    out.prefer_pitch_branch = prefer_pitch;
+    out.pitch_prior_sigma_rad = vehicle_pitch_prior_sigma_rad_;
+    out.refine_yaw = refine_yaw;
     return out;
 }
 

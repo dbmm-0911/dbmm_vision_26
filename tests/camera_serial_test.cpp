@@ -111,6 +111,92 @@ void alignment() {
           "unbounded or incorrect extrapolation");
 }
 
+std::array<std::uint8_t, io::Hi229Pose::frame_size> make_imu_packet(float pitch, float roll, float yaw, float timestamp_ms) {
+    auto write_f32 = [](std::uint8_t* dst, float v) {
+        const auto bits = std::bit_cast<std::uint32_t>(v);
+        for (int i = 0; i < 4; ++i) dst[i] = std::uint8_t(bits >> (8 * i));
+    };
+    std::array<std::uint8_t, io::Hi229Pose::frame_size> frame{};
+    const std::array<float, 11> values{io::Hi229Pose::head, pitch, roll, yaw, 0, 0, 0, 0, 0, 0, timestamp_ms};
+    for (std::size_t i = 0; i < values.size(); ++i) write_f32(frame.data() + 4 * i, values[i]);
+    std::uint8_t sum = 170;
+    for (std::size_t i = 1; i <= 9; ++i) {
+        if (values[i] < 0.0f) continue;
+        sum = static_cast<std::uint8_t>(static_cast<int>(sum) + static_cast<int>(std::fmod(std::trunc(values[i]), 256.0f)));
+    }
+    write_f32(frame.data() + 44, float(sum));
+    return frame;
+}
+
+void delayed_slerp_history() {
+    using Clock = std::chrono::steady_clock;
+    check(io::Hi229SerialConfig{}.buffer_capacity == 256, "default Hi229Serial buffer capacity");
+    check(ekf::CameraInputConfig{}.serial_buffer_capacity == 256, "default CameraInputConfig buffer capacity");
+
+    for (const std::size_t capacity : {std::size_t{64}, std::size_t{256}}) {
+        Terminal port;
+        io::Hi229Serial serial({::ttyname(port.slave), 115200, capacity});
+        io::Hi229Serial::Diagnostics diag;
+        check(!serial.bracket_at(Clock::now(), 50ms, &diag) && !diag.latest &&
+              diag.history_count == 0 && diag.oldest_mapped_ns == 0 &&
+              diag.oldest_age_ns == 0 && diag.history_span_ns == 0, "empty buffer diagnostics");
+
+        std::vector<io::Hi229Pose> poses;
+        poses.reserve(300);
+        const auto start = Clock::now();
+        for (int i = 0; i < 300; ++i) {
+            std::this_thread::sleep_until(start + i * 1ms);
+            const float pitch = -12.0f + 0.05f * i;
+            const float yaw = -140.0f + 0.8f * i;
+            const auto pkt = make_imu_packet(pitch, 0.0f, yaw, 1000.0f + i);
+            check(::write(port.master, pkt.data(), pkt.size()) == ssize_t(pkt.size()), "write delayed packet");
+            io::Hi229Pose p;
+            check(serial.read_pose(p, 500), "read delayed packet");
+            poses.push_back(p);
+        }
+
+        const auto oldest_ns = poses[300 - capacity].synchronized_ns;
+        const auto newest_ns = poses.back().synchronized_ns;
+        // 延迟 75–150 ms（旧 64 包必败场景）：256 包应成功 SLERP 且精度正确；260 包过老应失败并输出准确诊断。
+        for (int delay : {75, 100, 125, 150, 255, 260}) {
+            const std::size_t idx = 299 - delay;
+            const auto& before = poses[idx];
+            const auto& after = poses[idx + 1];
+            const std::uint64_t span = after.synchronized_ns - before.synchronized_ns;
+            check(span >= 2, "expected distinct synchronized timestamps");
+            const std::uint64_t query_ns = before.synchronized_ns + span / 2;
+            const Clock::time_point query{std::chrono::nanoseconds(query_ns)};
+            const auto bracket = serial.bracket_at(query, 50ms, &diag);
+
+            check(diag.history_count == capacity &&
+                  diag.oldest_mapped_ns == oldest_ns &&
+                  diag.oldest_age_ns == static_cast<std::int64_t>(query_ns) - static_cast<std::int64_t>(oldest_ns) &&
+                  diag.history_span_ns == newest_ns - oldest_ns, "delayed ring diagnostics");
+
+            const bool should_hit = std::size_t(delay) < capacity;
+            check(bracket.has_value() == should_hit, "delayed bracket hit/miss mismatch");
+            if (!should_hit) {
+                check(diag.oldest_age_ns < 0, "too-old query must report negative oldest_age_ns");
+                continue;
+            }
+            check(bracket->before.timestamp == before.timestamp &&
+                  bracket->after && bracket->after->timestamp == after.timestamp, "delayed bracket samples");
+            const auto aligned = ekf::aligned_orientation(*bracket, query);
+            check(aligned.time_ns == query_ns, "aligned SLERP timestamp");
+            const double t = double(query_ns - before.synchronized_ns) / double(span);
+            const auto qb_v = before.orientation_wxyz();
+            const auto qa_v = after.orientation_wxyz();
+            const cv::Quatd expected = cv::Quatd::slerp(
+                cv::Quatd(qb_v[0], qb_v[1], qb_v[2], qb_v[3]),
+                cv::Quatd(qa_v[0], qa_v[1], qa_v[2], qa_v[3]), t, cv::QUAT_ASSUME_UNIT);
+            const cv::Quatd actual(aligned.rotation[0], aligned.rotation[1], aligned.rotation[2], aligned.rotation[3]);
+            const double dot = std::abs(expected.w * actual.w + expected.x * actual.x +
+                                        expected.y * actual.y + expected.z * actual.z);
+            check(dot > 1.0 - 1e-12, "delayed SLERP quaternion accuracy");
+        }
+    }
+}
+
 void run(const char* path, std::chrono::nanoseconds offset) {
     Terminal port;
     auto config = ekf::load_config(path);
@@ -128,6 +214,13 @@ void run(const char* path, std::chrono::nanoseconds offset) {
     ekf::CameraFrameReader reader(config.camera_input, true);
     reader.command_gimbal(0, {}, -1);
     check(!port.readable(10), "startup sent a zero angle");
+    // 无姿态/空缓存边界安全：未收到任何 IMU 包时应返回无姿态且诊断字段全零。
+    ekf::CameraFrame empty_frame;
+    check(reader.try_get_frame(empty_frame) && !empty_frame.camera_pose && !empty_frame.motion &&
+          empty_frame.imu_history_count == 0 && empty_frame.imu_oldest_mapped_ns == 0 &&
+          empty_frame.imu_oldest_age_ns == 0 && empty_frame.imu_history_span_ns == 0 &&
+          empty_frame.latest_imu_received_ns == 0 && empty_frame.latest_imu_mapped_ns == 0,
+          "empty buffer boundary");
     // 反馈为抬头 10 度、yaw +25 度。
     std::array<std::uint8_t, io::Hi229Pose::frame_size> feedback{
         0, 0, 0x2a, 0x43, 0, 0, 0x20, 0xc1, 0, 0, 0, 0, 0, 0, 0xc8, 0x41};
@@ -145,6 +238,8 @@ void run(const char* path, std::chrono::nanoseconds offset) {
     }
     check(frame.processing_started == frame.captured_at, "camera master shifted");
     check(frame.camera_ticks_100us == 1234 && frame.motion &&
+          frame.imu_history_count > 0 && frame.imu_oldest_mapped_ns > 0 &&
+          frame.imu_oldest_mapped_ns + frame.imu_history_span_ns == frame.latest_imu_mapped_ns &&
           frame.latest_imu_received_ns == frame.motion->received_ns &&
           frame.latest_imu_mapped_ns == frame.motion->synchronized_ns &&
           frame.clock_reset_count == 0 && frame.timestamp_regression_count == 0, "sync diagnostics");
@@ -224,6 +319,7 @@ int main(int argc, char** argv) {
     try {
         check(argc == 2, "expected config path");
         alignment();
+        delayed_slerp_history();
         run(argv[1], -7500us);
         run(argv[1], 2500us);
     } catch (const std::exception& e) {

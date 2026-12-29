@@ -20,16 +20,18 @@ constexpr double kMaxPendingSpeedMps = 4.0;         // 候选轨迹允许的最�
 constexpr double kReversalMinStepM = 0.05;          // 判定高频往返跳变的最小单步位移（米）
 constexpr double kMaxOverrideStaleSeconds = 0.25;   // 超过该遮挡时长视为目标丢失，不再走原目标误分类纠错
 constexpr double kMaxOverridePositionErrorM = 0.25; // 纠错候选相对预测板心的物理位置误差上限（米）
+constexpr double kHypothesisNisHysteresis = 0.15;   // 未锁相平分时仅靠 avg_nis 切换假设的迟滞阈值
 
 bool better_hypothesis(const std::size_t a_obs, const std::size_t a_frames,
                        const unsigned a_slots, const std::size_t a_missed, const double a_nis,
                        const std::size_t b_obs, const std::size_t b_frames,
-                       const unsigned b_slots, const std::size_t b_missed, const double b_nis) {
+                       const unsigned b_slots, const std::size_t b_missed, const double b_nis,
+                       const double nis_margin = 0.0) {
     if (a_frames != b_frames) return a_frames > b_frames;
     if (a_obs != b_obs) return a_obs > b_obs;
     if (a_slots != b_slots) return a_slots > b_slots;
     if (a_missed != b_missed) return a_missed < b_missed;
-    return a_nis < b_nis;
+    return a_nis + nis_margin < b_nis;
 }
 
 // 统一、严格传递且对任意输入排列完全不变的全序优先级键：
@@ -77,10 +79,12 @@ bool TargetTracker::has_asymmetric_heights(const TrackerConfig& config) {
 
 TargetTracker::TargetTracker(TrackerConfig default_config,
                              std::optional<TrackerConfig> outpost_config,
-                             AssociationConfig association_config)
+                             AssociationConfig association_config,
+                             std::optional<AssociationConfig> outpost_association_config)
     : default_config_(std::move(default_config)),
       outpost_config_(std::move(outpost_config)),
       association_(association_config),
+      outpost_association_(outpost_association_config.value_or(association_config)),
       idle_tracker_(default_config_) {}
 
 void TargetTracker::reset() {
@@ -93,6 +97,7 @@ void TargetTracker::reset() {
     pending_elapsed_s_ = 0.0;
     pending_path_m_ = 0.0;
     time_since_match_s_ = 0.0;
+    preferred_initial_slot_.reset();
 }
 
 bool TargetTracker::uses_outpost_profile(ArmorClass cls) const {
@@ -101,6 +106,10 @@ bool TargetTracker::uses_outpost_profile(ArmorClass cls) const {
 
 const TrackerConfig& TargetTracker::profile_for(ArmorClass cls) const {
     return uses_outpost_profile(cls) ? *outpost_config_ : default_config_;
+}
+
+const PlateAssociation& TargetTracker::association_for(ArmorClass cls) const {
+    return uses_outpost_profile(cls) ? outpost_association_ : association_;
 }
 
 const RobotTracker& TargetTracker::active_tracker() const {
@@ -129,7 +138,7 @@ std::optional<double> TargetTracker::match_cost(const PlateMeasurement& observat
         return std::nullopt;
     }
     const double safe_dt = (std::isfinite(dt) && dt > 0.0) ? dt : 0.0;
-    const auto& assoc_cfg = association_.config();
+    const auto& assoc_cfg = association_for(locked_class_).config();
     double best_d2 = std::numeric_limits<double>::infinity();
 
     for (const auto& h : hypotheses_) {
@@ -177,17 +186,29 @@ std::optional<double> TargetTracker::match_cost(const PlateMeasurement& observat
 
 std::size_t TargetTracker::best_hypothesis_index() const {
     std::size_t best = 0;
-    for (std::size_t i = 1; i < hypotheses_.size(); ++i) {
+    if (preferred_initial_slot_) {
+        for (std::size_t i = 0; i < hypotheses_.size(); ++i) {
+            if (hypotheses_[i].initial_slot == *preferred_initial_slot_) {
+                best = i;
+                break;
+            }
+        }
+    }
+    for (std::size_t i = 0; i < hypotheses_.size(); ++i) {
+        if (i == best) continue;
         const auto& a = hypotheses_[i];
         const auto& b = hypotheses_[best];
         const double a_nis = a.matched_frames ? a.avg_nis_sum / static_cast<double>(a.matched_frames)
                                               : std::numeric_limits<double>::infinity();
         const double b_nis = b.matched_frames ? b.avg_nis_sum / static_cast<double>(b.matched_frames)
                                               : std::numeric_limits<double>::infinity();
+        const double nis_margin = (preferred_initial_slot_ && b.initial_slot == *preferred_initial_slot_)
+            ? kHypothesisNisHysteresis : 0.0;
         if (better_hypothesis(a.matched_observations, a.matched_frames,
                               std::popcount(a.seen_slots_mask), a.unmatched_while_other_matched, a_nis,
                               b.matched_observations, b.matched_frames,
-                              std::popcount(b.seen_slots_mask), b.unmatched_while_other_matched, b_nis)) {
+                              std::popcount(b.seen_slots_mask), b.unmatched_while_other_matched, b_nis,
+                              nis_margin)) {
             best = i;
         }
     }
@@ -263,7 +284,7 @@ TargetTrackerStep TargetTracker::initialize_from(const std::vector<PlateMeasurem
 
         if (camera_origin && filtered.size() > 1) {
             const auto pred = h.tracker.plates();
-            const auto extra = association_.match(h.tracker, filtered, pred, *camera_origin, seed);
+            const auto extra = association_for(target_class).match(h.tracker, filtered, pred, *camera_origin, seed);
             if (!extra.empty()) {
                 const auto joint = h.tracker.joint_observation(filtered, pred, extra);
                 const double nis = mahalanobis_squared(joint.innovation, joint.covariance);
@@ -289,7 +310,9 @@ TargetTrackerStep TargetTracker::initialize_from(const std::vector<PlateMeasurem
     pending_elapsed_s_ = 0.0;
     pending_path_m_ = 0.0;
     time_since_match_s_ = 0.0;
+    preferred_initial_slot_.reset();
     const auto& best = hypotheses_[best_hypothesis_index()];
+    preferred_initial_slot_ = best.initial_slot;
     out.initialized_this_frame = true;
     out.associated = best.last_matches.size();
     out.matches = best.last_matches;
@@ -390,7 +413,7 @@ TargetTrackerStep TargetTracker::step(const std::vector<PlateMeasurement>& obser
 
         if (camera_origin && !filtered.empty()) {
             const auto pred = h.tracker.plates();
-            const auto matches = association_.match(h.tracker, filtered, pred, *camera_origin);
+            const auto matches = association_for(locked_class_).match(h.tracker, filtered, pred, *camera_origin);
             if (!matches.empty()) {
                 const auto joint = h.tracker.joint_observation(filtered, pred, matches);
                 const double nis = mahalanobis_squared(joint.innovation, joint.covariance);
@@ -433,7 +456,9 @@ TargetTrackerStep TargetTracker::step(const std::vector<PlateMeasurement>& obser
 
     prune_hypotheses(any_matched);
 
-    const auto& best = hypotheses_[best_hypothesis_index()];
+    const std::size_t best_idx = best_hypothesis_index();
+    const auto& best = hypotheses_[best_idx];
+    preferred_initial_slot_ = best.initial_slot;
 
     // 3) 类别升级与首帧误分类纠错：
     //    - 仅允许通过数据关联验证的观测参与模型切换；
@@ -483,7 +508,7 @@ TargetTrackerStep TargetTracker::step(const std::vector<PlateMeasurement>& obser
         std::vector<std::size_t> geom_matched_orig;
         if (!alt_obs.empty()) {
             const auto pred = best.tracker.plates();
-            const auto geom_matches = association_.match(best.tracker, alt_obs, pred, *camera_origin);
+            const auto geom_matches = association_for(locked_class_).match(best.tracker, alt_obs, pred, *camera_origin);
             geom_matched_orig.reserve(geom_matches.size());
             for (const auto& m : geom_matches) {
                 const std::size_t orig_idx = alt_orig_indices[m.observation];

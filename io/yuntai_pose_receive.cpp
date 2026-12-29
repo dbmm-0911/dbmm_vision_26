@@ -223,13 +223,20 @@ std::optional<Hi229Serial::Bracket> Hi229Serial::bracket_at(
     const auto max_age_ns = static_cast<std::uint64_t>(max_age.count());
     const std::lock_guard lock(mutex_);
     const bool connected = port_->current(session_.lock());
+    const auto retained = std::min<std::uint64_t>(written_ - segment_start_, history_.size());
     if (diagnostics) {
         *diagnostics = {reset_count_, regression_count_, std::nullopt};
         if (connected && written_) diagnostics->latest = history_[(written_ - 1) % history_.size()];
+        if (connected && !recovering_ && retained) {
+            const auto oldest = history_[(written_ - retained) % history_.size()].synchronized_ns;
+            diagnostics->history_count = retained;
+            diagnostics->oldest_mapped_ns = oldest;
+            diagnostics->oldest_age_ns = static_cast<std::int64_t>(capture_ns) - static_cast<std::int64_t>(oldest);
+            diagnostics->history_span_ns = diagnostics->latest->synchronized_ns - oldest;
+        }
     }
     if (!connected || recovering_ || capture <= Clock::time_point{} || capture_ns <= previous_segment_end_ns_ ||
         max_age < std::chrono::nanoseconds::zero()) return std::nullopt;
-    const auto retained = std::min<std::uint64_t>(written_ - segment_start_, history_.size());
     std::optional<Hi229Pose> after;
     for (std::uint64_t i = 1; i <= retained; ++i) {
         const auto& sample = history_[(written_ - i) % history_.size()];

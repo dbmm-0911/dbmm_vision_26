@@ -99,6 +99,14 @@ std::optional<ArmorObservation> PnPSolver::solve(const ArmorDetection& detection
     // A planar target has two pose branches. Always restart from both IPPE
     // hypotheses: a temporal initial guess alone can remain in the wrong basin
     // throughout a plate handover. Use history only to break subpixel ties.
+    const bool valid_pitch_prior = yaw_constraint && yaw_constraint->prefer_pitch_branch &&
+        std::isfinite(yaw_constraint->mount_pitch) &&
+        std::isfinite(yaw_constraint->pitch_prior_sigma_rad) &&
+        yaw_constraint->pitch_prior_sigma_rad > 0.0 &&
+        cv::checkRange(cv::Mat(yaw_constraint->optical_from_level)) &&
+        cv::norm(cv::Mat(yaw_constraint->optical_from_level.t() *
+                         yaw_constraint->optical_from_level - cv::Matx33d::eye())) <= 1e-5 &&
+        std::abs(cv::determinant(yaw_constraint->optical_from_level) - 1.0) <= 1e-5;
     cv::Vec3d rvec, tvec;
     double best_score = std::numeric_limits<double>::infinity();
     try {
@@ -132,6 +140,16 @@ std::optional<ArmorObservation> PnPSolver::solve(const ArmorDetection& detection
                 // Bounded tie-breaker cannot override a materially better fit.
                 score += .0025 * std::min(1., delta.dot(delta));
             }
+            if (valid_pitch_prior) {
+                // 在水平/重力系下用已知物理安装俯仰角先验区分 IPPE 双解，
+                // 避免近正对视角下亚像素噪声将平面解翻入错误镜像分支。
+                const cv::Matx33d level_rot = yaw_constraint->optical_from_level.t() * rotation;
+                const cv::Vec3d level_normal = level_rot * cv::Vec3d(0, 0, -1);
+                const double normal_pitch = std::asin(std::clamp(level_normal[2], -1.0, 1.0));
+                const double pitch_err = normal_pitch - yaw_constraint->mount_pitch;
+                const double scaled = pitch_err / yaw_constraint->pitch_prior_sigma_rad;
+                score += scaled * scaled;
+            }
             if (score < best_score) { best_score = score; rvec = r; tvec = t; }
         }
     } catch (const cv::Exception&) {
@@ -144,8 +162,11 @@ std::optional<ArmorObservation> PnPSolver::solve(const ArmorDetection& detection
     double free_error=0,free_weight=0;
     for(int i=0;i<4;++i){double w=std::clamp(double(detection.keypoint_confidence[i]),0.,1.);auto d=free_pixels[i]-image_points[i];free_error+=w*d.dot(d);free_weight+=w;}
 
-    bool yaw_refined=false;std::string yaw_status=config_.yaw_only_enabled?"missing_constraint":"disabled";
-    if(config_.yaw_only_enabled&&yaw_constraint){
+    // 严格尊重 yaw_constraint->refine_yaw（由 PosePriors 统一执行支持轨与类别门控），不以全局开关 OR 绕过。
+    const bool run_yaw_fit = yaw_constraint && yaw_constraint->refine_yaw;
+    bool yaw_refined=false;
+    std::string yaw_status=run_yaw_fit?"accepted":(config_.yaw_only_enabled&&!yaw_constraint?"missing_constraint":"disabled");
+    if(run_yaw_fit){
         cv::Matx33d free_rotation;cv::Rodrigues(rvec,free_rotation);
         const auto local=yaw_constraint->optical_from_level.t()*free_rotation;
         const auto normal=local*cv::Vec3d(0,0,-1);double seed=std::atan2(normal[1],normal[0]);
@@ -206,7 +227,15 @@ std::optional<ArmorObservation> PnPSolver::solve(const ArmorDetection& detection
     cv::Mat covariance;cv::invert(information,covariance,cv::DECOMP_SVD);
     cv::Matx<double,6,6> full;
     for(int r=0;r<6;++r)for(int c=0;c<6;++c)full(r,c)=.5*(covariance.at<double>(r,c)+covariance.at<double>(c,r));
-    for(int i=0;i<6;++i)full(i,i)+=i<3?9e-6:1e-4;
+    // 按目标类别分别施加可配置的观测噪声下限，解耦普通四板车与前哨站。
+    const bool is_outpost = detection.armor_class == ArmorClass::Outpost;
+    const double pos_sigma = is_outpost ? config_.outpost_position_noise_floor_m
+                                        : config_.position_noise_floor_m;
+    const double rot_sigma = is_outpost ? config_.outpost_rotation_noise_floor_rad
+                                        : config_.rotation_noise_floor_rad;
+    const double pos_floor = pos_sigma * pos_sigma;
+    const double rot_floor = rot_sigma * rot_sigma;
+    for(int i=0;i<6;++i)full(i,i)+=i<3?pos_floor:rot_floor;
     if(!cv::checkRange(cv::Mat(full)))return std::nullopt;
     observation.pose.yaw_refined=yaw_refined;observation.pose.yaw_refinement_status=yaw_status;
     observation.pose.unconstrained_reprojection_px=std::sqrt(free_error/free_weight);

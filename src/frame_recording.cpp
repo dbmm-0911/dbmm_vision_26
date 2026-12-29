@@ -1,6 +1,8 @@
 #include "thread_runtime.hpp"
 #include "frame_recording.hpp"
 #include <charconv>
+#include <iostream>
+#include <algorithm>
 #include <cstdlib>
 #include <chrono>
 #include <iomanip>
@@ -10,6 +12,40 @@
 
 namespace ekf {
 namespace {
+constexpr int json_flags=cv::FileStorage::WRITE|cv::FileStorage::MEMORY|cv::FileStorage::FORMAT_JSON;
+
+std::uint64_t capture_ns(const CameraFrame& frame) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(frame.captured_at.time_since_epoch()).count();
+}
+
+// OpenCV writes non-standard .Inf/.Nan tokens. Only replace unquoted numbers.
+std::string json_text(cv::FileStorage& out) {
+    auto text=out.releaseAndGetString();
+    bool quoted=false;
+    for (std::size_t i=0;i<text.size();++i) {
+        if (quoted && text[i]=='\\') { ++i; continue; }
+        if (text[i]=='"') quoted=!quoted;
+        if (quoted) continue;
+        if (text[i]=='\n' || text[i]=='\r') text[i]=' ';
+        if (text[i]!='.') continue;
+        if (text.compare(i,4,".Inf")==0 || text.compare(i,4,".Nan")==0) {
+            if (i && text[i-1]=='-') text[i-1]=' ';
+            text.replace(i,4,"null");
+        }
+    }
+    return text;
+}
+
+void checked_file(const std::filesystem::path& path,const std::string& content) try {
+    std::ofstream file;
+    file.exceptions(std::ios::failbit|std::ios::badbit);
+    file.open(path);
+    file << content << '\n';
+    file.close();
+} catch (const std::ios_base::failure& e) {
+    throw std::runtime_error("Cannot write "+path.string()+": "+e.what());
+}
+
 template<class Container>
 void array(cv::FileStorage& out, const char* key, const Container& data) {
     out << key << "[";
@@ -58,7 +94,7 @@ std::string frame_key(std::uint64_t sequence,std::uint64_t ns) {
     return out.str();
 }
 
-FrameRecorder::FrameRecorder(const std::filesystem::path& root,const std::filesystem::path& config) {
+FrameRecorder::FrameRecorder(const std::filesystem::path& root,const std::filesystem::path& config,bool video) : video_mode_(video) {
     const auto* mode=std::getenv("EKF_RECORD_METADATA_ONLY");
     images_=!mode||std::string(mode)!="1";
     if (const char* every = std::getenv("EKF_RECORD_IMAGE_EVERY")) {
@@ -74,7 +110,11 @@ FrameRecorder::FrameRecorder(const std::filesystem::path& root,const std::filesy
     std::filesystem::create_directory(directory_/"frames");
     std::filesystem::copy_file(config,directory_/"config.yaml");
     // Keep resolved model paths in the original config; the exact original location is recorded.
-    std::ofstream(directory_/"config-source.txt") << std::filesystem::absolute(config).string() << '\n';
+    checked_file(directory_/"config-source.txt",std::filesystem::absolute(config).string());
+    if (video_mode_ && images_) {
+        video_.exceptions(std::ios::badbit|std::ios::failbit);
+        video_.open(directory_/"raw.mjpg",std::ios::binary);
+    }
     index_.open(directory_/"frames.jsonl");
     if (!index_) throw std::runtime_error("Cannot create recording index");
 }
@@ -85,19 +125,35 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
     if (std::filesystem::exists(json)) throw std::runtime_error("Duplicate recording frame");
     const auto image=directory_/"frames"/(stem+".png");
     // This method is called before any GUI overlay can modify frame.bgr.
-    const bool save_image=images_&&frame.sequence%image_every_==0;
+    const bool save_image=needs_image(frame.sequence) && !video_mode_;
+    const bool save_video=needs_image(frame.sequence) && video_mode_;
+    std::vector<uchar> encoded;
+    std::streamoff offset=0;
+    if (save_video) {
+        if (frame.bgr.empty() || frame.bgr.type()!=CV_8UC3 ||
+            frame.bgr.cols!=int(frame.width) || frame.bgr.rows!=int(frame.height) ||
+            !cv::imencode(".jpg",frame.bgr,encoded,{cv::IMWRITE_JPEG_QUALITY,92}))
+            throw std::runtime_error("Cannot encode raw.mjpg sequence "+std::to_string(frame.sequence));
+        offset=video_.tellp();
+    }
     if(save_image) {
-    const auto temporary_image=directory_/"frames"/(stem+".tmp.png");
-    if (!cv::imwrite(temporary_image.string(),frame.bgr)) throw std::runtime_error("Cannot record frame image");
-    std::filesystem::rename(temporary_image,image);
+        const auto temporary_image=directory_/"frames"/(stem+".tmp.png");
+        if (!cv::imwrite(temporary_image.string(),frame.bgr)) throw std::runtime_error("Cannot record frame image");
+        std::filesystem::rename(temporary_image,image);
     }
     const auto temp=directory_/"frames"/(stem+".tmp.json");
-    cv::FileStorage out(temp.string(),cv::FileStorage::WRITE|cv::FileStorage::FORMAT_JSON);
+    cv::FileStorage out("",json_flags);
     if (!out.isOpened()) throw std::runtime_error("Cannot record frame metadata");
     out << "schema_version" << 1 << "source" << "ekf-results" << "sequence" << std::to_string(frame.sequence)
         << "timestamp_ns" << std::to_string(frame.timestamp_ns) << "width" << int(frame.width) << "height" << int(frame.height)
-        << "image" << (save_image?"frames/"+stem+".png":"") << "recording_mode" << (save_image?"png":"metadata_only") << "tracking_status" << r.tracking_status
+        << "image" << (save_image?"frames/"+stem+".png":"") << "recording_mode" << (save_image?"png":save_video?"mjpeg":"metadata_only") << "tracking_status" << r.tracking_status
         << "processing_finished_timestamp_ns" << std::to_string(r.processing_finished_timestamp_ns);
+    if (!save_image && !save_video) out << "image_skip_reason" << (images_?"sampling":"metadata_only");
+    if (save_video) out << "video_index" << std::to_string(video_count_);
+    out << "imu_query_steady_ns" << std::to_string(r.imu_query_ns)
+        << "pose_valid" << int(frame.gimbal_pose.has_value()) << "dt_s" << r.dt_s
+        << "capture_to_tracking_ms" << r.capture_to_tracking_ms << "inference_ms" << r.inference_ms
+        << "classification_ms" << r.classification_ms << "pose_ms" << r.pose_ms;
     out << "capture_steady_ns" << std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(
         frame.captured_at.time_since_epoch()).count());
     out << "camera_ticks_100us" << std::to_string(frame.camera_ticks_100us)
@@ -108,6 +164,10 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
         << "sync_valid" << int(frame.motion.has_value())
         << "latest_imu_device_ms" << frame.latest_imu_device_ms
         << "latest_imu_received_ns" << std::to_string(frame.latest_imu_received_ns)
+        << "imu_history_count" << static_cast<int>(frame.imu_history_count)
+        << "imu_oldest_mapped_ns" << std::to_string(frame.imu_oldest_mapped_ns)
+        << "imu_oldest_age_ns" << std::to_string(frame.imu_oldest_age_ns)
+        << "imu_history_span_ns" << std::to_string(frame.imu_history_span_ns)
         << "latest_imu_mapped_ns" << std::to_string(frame.latest_imu_mapped_ns);
     pose(out,"axis_origin",frame.axis_origin);pose(out,"gimbal_pose",frame.gimbal_pose);pose(out,"camera_pose",frame.camera_pose);
     pose(out,"muzzle_pose",frame.muzzle_pose);
@@ -126,7 +186,7 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
         out << "}";
     }
     detections(out,"raw_detections",r.observation.raw_detections);detections(out,"refined_detections",r.observation.refined_detections);
-    out << "pnp" << "[";
+    out << "pnp_camera_available" << int(r.camera.has_value()) << "pnp" << "[";
     for (const auto& p : r.observation.pnp) {
         out << "{" << "accepted" << int(p.has_value());
         if (p) {vector(out,"rvec",p->pose.rvec);vector(out,"tvec",p->pose.tvec);
@@ -161,7 +221,39 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
         for (int i=0;i<kStateSize;++i) for(int j=0;j<kStateSize;++j) out << r.tracker->covariance(i,j);
         out << "]";vector(out,"tilt_rate",r.tracker->tilt_rate);out << "}";
     }
-    out << "gimbal" << "{" << "command_timestamp_ns" << std::to_string(r.command_timestamp_ns)
+    out << "decision" << "{" << "state" << r.decision << "reason" << r.reason
+        << "aim_mode" << r.aim_mode << "engage" << int(r.engage) << "reset" << int(r.reset);
+    if (r.active_track_id) out << "active_track_id" << std::to_string(*r.active_track_id);
+    const auto& pool=r.pool;
+    out << "}" << "pool" << "{" << "assigned" << int(pool.assigned)
+        << "associated" << int(pool.total_associated) << "recovered" << int(pool.recovered)
+        << "spawned" << int(pool.spawned) << "expired" << int(pool.expired) << "merged" << int(pool.merged)
+        << "divergence" << "[";
+    for (auto reason:pool.divergence_reasons) out << reason;
+    out << "]" << "tracks" << "[";
+    for (const auto& t:pool.tracks) {
+        out << "{" << "id" << std::to_string(t.id) << "class" << armor_class_name(t.armor_class)
+            << "lifecycle" << track_lifecycle_name(t.lifecycle) << "phase_locked" << int(t.phase_locked)
+            << "active_hypotheses" << int(t.active_hypotheses) << "hit_frames" << int(t.hit_frames)
+            << "missed_frames" << int(t.missed_frames) << "coast_s" << t.coast_s
+            << "matched" << int(t.matched_this_frame) << "class_switched" << int(t.class_switched)
+            << "last_update_steady_ns" << std::to_string(t.last_update_ns);
+        if (const auto it=r.phases.find(t.id); it!=r.phases.end()) {
+            out << "height_group" << it->second.height_group << "yaw_rad" << it->second.yaw_rad
+                << "yaw_rate_rad_s" << it->second.yaw_rate_rad_s;
+        }
+        if (std::isfinite(t.mean_nis)) out << "mean_nis" << t.mean_nis;
+        vector(out,"center",t.center); vector(out,"velocity",t.velocity);
+        out << "matches" << "[";
+        for (auto m:t.matches) out << "{" << "observation" << int(m.observation) << "slot" << int(m.slot) << "}";
+        out << "]" << "}";
+    }
+    out << "]" << "}";
+    out << "gimbal" << "{" << "status" << r.control_status
+        << "source_sequence" << std::to_string(r.control_sequence)
+        << "tick_steady_ns" << std::to_string(r.control_tick_ns)
+        << "feedback_valid" << int(r.feedback_valid) << "feedback_steady_ns" << std::to_string(r.feedback_ns)
+        << "command_timestamp_ns" << std::to_string(r.command_timestamp_ns)
         << "command_sent_timestamp_ns" << std::to_string(r.command_sent_timestamp_ns);
     out << "source_frame_timestamp_ns" << std::to_string(r.control_source_frame_ns)
         << "last_observation_timestamp_ns" << std::to_string(r.control_observation_ns);
@@ -186,47 +278,170 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
         trajectory(out,"reference",r.plan->reference);trajectory(out,"predicted",r.plan->predicted);
     }
     out << "}";
-    out.release();
+    checked_file(temp,json_text(out));
+    if (save_video) {
+        try {
+            video_.write(reinterpret_cast<const char*>(encoded.data()),encoded.size());
+            video_.flush();
+        } catch (const std::ios_base::failure& e) {
+            throw std::runtime_error("Cannot write raw.mjpg sequence "+std::to_string(frame.sequence)+": "+e.what());
+        }
+    }
     std::filesystem::rename(temp,json);
     index_ << "{\"sequence\":\"" << frame.sequence << "\",\"timestamp_ns\":\"" << frame.timestamp_ns
-        << "\",\"record\":\"frames/" << stem << ".json\"}\n";
+        << "\",\"capture_steady_ns\":\"" << capture_ns(frame)
+        << "\",\"camera_ticks_100us\":\"" << frame.camera_ticks_100us << "\",\"video_index\":";
+    if (save_video) index_ << video_count_++ << ",\"byte_offset\":\"" << offset << "\",\"byte_count\":" << encoded.size();
+    else index_ << "null";
+    index_ << ",\"record\":\"frames/" << stem << ".json\"}\n";
     index_.flush();
     if (!index_) throw std::runtime_error("Cannot commit recording index");
 }
-}  // namespace ekf
+void FrameRecorder::close() {
+    if (video_.is_open()) video_.close();
+    index_.close();
+    if (!index_) throw std::runtime_error("Cannot close frames.jsonl");
+}
 
-namespace ekf {
-AsyncFrameRecorder::AsyncFrameRecorder(const std::filesystem::path& root,const std::filesystem::path& config)
-    : recorder_(root,config), worker_([this] {
-    imca::configure_thread("RECORDING");
+AsyncFrameRecorder::AsyncFrameRecorder(const std::filesystem::path& root,
+                                       const std::filesystem::path& config,bool video)
+    : recorder_(root,config,video), worker_([this] {
         try {
+            imca::configure_thread("RECORDING");
+            events_.exceptions(std::ios::failbit|std::ios::badbit);
+            events_.open(directory()/"events.jsonl");
             for (;;) {
-                std::function<void()> item;
+                Job item{};
+                std::deque<std::function<void()>> batch;
                 {
                     std::unique_lock lock(mutex_);
-                    changed_.wait(lock,[&]{return closing_ || !queue_.empty();});
-                    if (queue_.empty()) return;
-                    item=std::move(queue_.front()); queue_.pop_front();
+                    changed_.wait(lock,[&]{return closing_ || !queue_.empty() || !events_queue_.empty();});
+                    if (queue_.empty() && events_queue_.empty()) break;
+                    batch.swap(events_queue_);
+                    if (!queue_.empty()) {
+                        item=std::move(queue_.front());
+                        queue_.pop_front();
+                    }
                 }
-                item();
+                for (auto& event:batch) event();
+                if (!batch.empty()) events_.flush();
+                if (item.run) item.run();
             }
-        } catch (...) {
-            std::lock_guard lock(mutex_); error_=std::current_exception();
+            recorder_.close();
+            events_.close();
+            if (preview_.is_open()) {
+                preview_.close();
+                if (!preview_) throw std::runtime_error("Cannot close preview.csv");
+            }
+            std::ostringstream summary;
+            summary << "{\"frames\":" << written_ << ",\"video_frames\":" << recorder_.video_count()
+                    << ",\"dropped_jobs\":" << dropped_ << ",\"dropped_events\":" << dropped_events_ << "}";
+            checked_file(directory()/"summary.json",summary.str());
+            if (dropped_ || dropped_events_) std::cerr << "Recording queue overflow: " << summary.str() << '\n';
+        } catch (const std::exception& e) {
+            failed_=true;
+            std::cerr << "Recording stopped in " << directory() << ": " << e.what() << '\n';
+            std::lock_guard lock(mutex_);
+            error_=std::current_exception();
+            queue_.clear();
+            events_queue_.clear();
         }
     }) {}
 AsyncFrameRecorder::~AsyncFrameRecorder() { try { finish(); } catch (...) {} }
 void AsyncFrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& record) {
+    if (!active()) return;
     CameraFrame copy=frame;
-    copy.bgr=frame.bgr.clone();
-    enqueue([this,copy=std::move(copy),record] { recorder_.write(copy,record); });
+    copy.bgr=recorder_.needs_image(frame.sequence) ? frame.bgr.clone() : cv::Mat{};
+    enqueue([this,copy=std::move(copy),record] {
+        recorder_.write(copy,record);
+        ++written_;
+    },frame.sequence,capture_ns(frame));
 }
-void AsyncFrameRecorder::enqueue(std::function<void()> job) {
+
+void AsyncFrameRecorder::event_locked(std::function<void()> job) {
+    if (closing_ || !active()) return;
+    if (events_queue_.size()>=512) { ++dropped_events_; return; }
+    events_queue_.push_back(std::move(job));
+    changed_.notify_one();
+}
+
+void AsyncFrameRecorder::skipped_event(std::uint64_t seq,std::uint64_t stamp,std::string reason) {
+    event_locked([this,seq,stamp,reason=std::move(reason)] {
+        cv::FileStorage out("",json_flags);
+        out << "type" << "skip" << "sequence" << std::to_string(seq)
+            << "capture_steady_ns" << std::to_string(stamp) << "reason" << reason;
+        events_ << json_text(out) << '\n';
+    });
+}
+void AsyncFrameRecorder::metadata(const AppConfig& config,const std::filesystem::path& camera_config) {
+    std::filesystem::copy_file(camera_config,directory()/"mind_camera.cfg");
+    cv::FileStorage out("",json_flags);
+    out << "schema_version" << 1 << "capture_clock" << "steady_clock"
+        << "width" << config.camera_input.width << "height" << config.camera_input.height
+        << "gimbal_enabled" << int(config.gimbal.enabled)
+        << "classifier_enabled" << int(config.classifier.enabled)
+        << "use_synchronized_pose" << int(config.camera.use_synchronized_pose)
+        << "imu_to_camera_offset_ns" << std::to_string(config.camera_input.imu_to_camera_offset.count());
+    matrix(out,"camera_matrix",config.pnp.camera_matrix);
+    vector(out,"distortion",config.pnp.distortion);
+    matrix(out,"optical_to_gimbal",config.camera.optical_to_gimbal);
+    vector(out,"camera_offset_m",config.camera.camera_offset_m);
+    checked_file(directory()/"session.json",json_text(out));
+}
+
+void AsyncFrameRecorder::skip(const CameraFrame& frame,std::string reason) {
+    std::lock_guard lock(mutex_);
+    skipped_event(frame.sequence,capture_ns(frame),std::move(reason));
+}
+
+void AsyncFrameRecorder::control(const ControlReport& r) noexcept {
+    if (!active()) return;
+    // Copy only scalar values. All formatting and disk access stays on the recorder.
+    try {
+        const auto reference=r.plan && !r.plan->reference.empty()
+            ? std::optional(r.plan->reference.front().angle) : std::nullopt;
+        const auto command=r.plan && r.command_ns ? std::optional(r.plan->command_angle) : std::nullopt;
+        std::lock_guard lock(mutex_);
+        event_locked([this,reference,command,tick=r.tick_steady_ns,seq=r.source_sequence,
+                      frame=r.frame_ns,start=r.reference_start_ns,cmd=r.command_ns,sent=r.sent_ns,
+                      feedback=r.feedback,valid=r.feedback_valid,motion=r.motion,status=r.status] {
+            cv::FileStorage out("",json_flags);
+            out << "type" << "control" << "tick_steady_ns" << std::to_string(tick)
+                << "source_sequence" << std::to_string(seq) << "source_unix_ns" << std::to_string(frame)
+                << "status" << status << "feedback_valid" << int(valid);
+            if (motion) out << "imu_mapped_steady_ns" << std::to_string(motion->synchronized_ns)
+                            << "imu_received_steady_ns" << std::to_string(motion->received_ns);
+            if (valid) {
+                vector(out,"feedback_rad",feedback.angle);
+                vector(out,"feedback_rate_rad_s",feedback.rate);
+            }
+            if (reference) {
+                out << "reference_start_unix_ns" << std::to_string(start);
+                vector(out,"reference_rad",*reference);
+            }
+            if (command) {
+                out << "command_unix_ns" << std::to_string(cmd) << "enqueued_unix_ns" << std::to_string(sent);
+                vector(out,"command_rad",*command);
+            }
+            events_ << json_text(out) << '\n';
+        });
+    } catch (...) {
+        ++dropped_events_;
+    }
+}
+
+void AsyncFrameRecorder::enqueue(std::function<void()> job,std::uint64_t sequence,std::uint64_t stamp) {
     {
         std::lock_guard lock(mutex_);
-        if (error_) std::rethrow_exception(error_);
+        if (error_) return;
         if (closing_) throw std::runtime_error("Recording already closed");
-        if (queue_.size()==8) { queue_.pop_front(); ++dropped_; }
-        queue_.push_back(std::move(job));
+        if (queue_.size()==8) {
+            const auto& old=queue_.front();
+            if (old.sequence) skipped_event(old.sequence,old.capture_ns,"queue_overflow");
+            queue_.pop_front();
+            ++dropped_;
+        }
+        queue_.push_back({std::move(job),sequence,stamp});
     }
     changed_.notify_one();
 }

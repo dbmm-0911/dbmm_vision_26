@@ -34,13 +34,16 @@ struct TrackPoolConfig {
     std::size_t max_tracks = 4;               // 池容量上限（低算力 CPU 上最多 4 条 EKF 轨）
     std::size_t confirm_hits = 3;             // 转为 Confirmed 所需命中帧数
     double tentative_timeout_s = 0.12;        // 待确认轨无命中超时（秒）
-    double coast_timeout_s = 0.20;            // 已确认轨最大遮挡滑行时长（秒）
+    double coast_timeout_s = 0.20;            // 普通车辆已确认轨最大遮挡滑行时长（秒）
+    double outpost_coast_timeout_s = 0.50;    // 前哨站轨池保活时长（秒，仅用于跨换板盲区保活，不放宽云台停控红线）
     double max_match_position_error_m = 0.45; // 跨轨归属单板 3D 距离硬门限（米）
     double spawn_cluster_distance_m = 0.70;   // 未认领同类观测聚类起轨间距上限（米）
+    double same_plate_spawn_suppress_distance_m = 0.25; // 距在锁主轨可见预测板心小于此距离时抑制同位新建竞品轨（米）
     double duplicate_merge_distance_m = 0.22; // 同位重轨判重间距上限（米）
     std::size_t duplicate_merge_frames = 2;   // 连续重轨帧数达到后裁剪弱轨
     double confirmed_cost_bonus = 1.5;        // 观测归属时给予已确认轨的代价优先量
     double primary_cost_bonus = 0.5;          // 观测归属时给予当前主锁轨的代价优先量
+    bool protect_default_primary = false;     // 是否将同位防重轨与主轨合并保护同时开放给普通四板车主轨
 };
 
 struct PriorTrackerEntry {
@@ -73,6 +76,8 @@ struct TrackSummary {
 
 struct TrackPoolStep {
     std::vector<TrackSummary> tracks;
+    std::size_t assigned = 0;  // 跨轨门控通过，尚未做轨内联合关联
+    std::size_t recovered = 0; // 超时边界由本帧新观测重新关联的前哨站数
     std::size_t total_associated = 0;
     std::size_t spawned = 0;
     std::size_t expired = 0;
@@ -89,7 +94,8 @@ public:
     TrackPool(TrackerConfig default_config,
               std::optional<TrackerConfig> outpost_config,
               AssociationConfig association_config,
-              TrackPoolConfig pool_config = {});
+              TrackPoolConfig pool_config = {},
+              std::optional<AssociationConfig> outpost_association_config = std::nullopt);
 
     void reset();
     const TrackPoolConfig& config() const { return config_; }
@@ -129,12 +135,14 @@ private:
 
     double timeout_for(const ManagedTrack& track) const;
     bool try_evict_for(ArmorClass incoming_class, std::optional<std::uint64_t> primary_track_id);
-    static bool stronger_track(const ManagedTrack& a, const ManagedTrack& b);
+    bool stronger_track(const ManagedTrack& a, const ManagedTrack& b,
+                        std::optional<std::uint64_t> primary_track_id) const;
     static TrackSummary summarize(const ManagedTrack& track);
 
     TrackerConfig default_config_;
     std::optional<TrackerConfig> outpost_config_;
     AssociationConfig association_config_;
+    std::optional<AssociationConfig> outpost_association_config_;
     TrackPoolConfig config_;
 
     std::uint64_t next_id_ = 1;

@@ -34,6 +34,7 @@ struct AppConfig {
     TrackerConfig tracker;
     std::optional<TrackerConfig> outpost_tracker;
     AssociationConfig association;
+    std::optional<AssociationConfig> outpost_association;
     TrackPoolConfig track_pool;
     DecisionConfig decision;
     GimbalConfig gimbal;

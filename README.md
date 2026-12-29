@@ -1,123 +1,136 @@
 # IMCA Vision
 
-独立的实机视觉云台项目。程序从迈德威视工业相机取图，通过共用串口接收云台姿态并发送 MPC 角度指令，视觉链路包含装甲板检测、PnP、关联、机器人状态跟踪、弹道参考和云台 MPC。
+实机视觉云台项目。迈德威视相机采集 BGR 图像，程序按采集时间对齐串口姿态，完成装甲板检测与分类、PnP 解算、目标关联和跟踪，再由 MPC 生成云台角度指令。
 
+## 快速上手
 
-## 构建
-
-依赖 CMake 3.18+、C++20、OpenCV（core、imgproc、imgcodecs、highgui、dnn、calib3d）、Eigen 3.4、PangoCairo、线程库和 MindVision SDK。
+在项目根目录执行命令。构建需要 CMake 3.18+、支持 C++20 的编译器、OpenCV（core、imgproc、imgcodecs、highgui、dnn、calib3d）、Eigen 3.4+、pkg-config、PangoCairo、线程库和 MindVision SDK。将 `MVSDK_ROOT` 换成包含 `include/CameraApi.h` 和对应架构库的 SDK 根目录。即使只构建离线工具，根项目配置时也会查找 SDK。
 
 ```sh
 cmake -S . -B build -DMVSDK_ROOT=/path/to/MindVisionSDK -DCMAKE_BUILD_TYPE=Release \
   -DIMCA_WITH_TENSORRT_RTX=OFF -DIMCA_WITH_OPENVINO=OFF
-cmake --build build --target imca_vision -j6
-# 以下命令启动实机程序，默认会下发角度指令。
-./build/imca_vision yaml/imca_vision.yaml
+cmake --build build --target imca_vision recording_replay -j6
 ```
 
-运行时串口和相机设备需要可访问。配置默认使用 `/dev/ttyUSB0`，MPC 跟随启用时同一串口以双向方式打开。使用 `gimbal.enabled: 0` 可只接收反馈。默认后端 `tradition` 使用传统灯条配对检测蓝色装甲板，无需模型。省略 `detector.backend` 时也使用该后端。
+### 实机运行
 
-## GPU 推理
+**默认配置会向云台发送角度指令。** 只接收姿态时，先将 [yaml/imca_vision.yaml](yaml/imca_vision.yaml) 中 `gimbal` 下的 `enabled` 设为 `0`。启动前检查相机和串口访问权限，并核对以下参数。
 
-将 `detector.backend` 改为 `cuda`，使用 TensorRT RTX 和 CUDA Runtime 加载 `models/armor_yolo11n_pose_960_fp16_rtx.engine`，无需 OpenCV DNN CUDA。构建时需要 CUDA Toolkit 和 TensorRT RTX SDK。配置时添加 `-DIMCA_WITH_TENSORRT_RTX=ON -DTENSORRT_RTX_ROOT=/path/to/TensorRT-RTX`，必要时用 `-DCUDAToolkit_ROOT=/usr/local/cuda` 指定 CUDA。引擎的精度由构建引擎时的设置决定。
-
-离线测试使用与主程序相同的检测器和配置，生成随机图像，预热 5 帧后统计 50 帧前向耗时。测试不打开相机或串口，不评估检测精度。OpenCV DNN 仅用于图像预处理和非极大值抑制。
-
-## OpenVINO CPU 推理
-
-可同时编译三个后端。以下命令在已有构建目录中加入 OpenVINO。若只使用 CPU，在配置时同时设置 `-DIMCA_WITH_TENSORRT_RTX=OFF`。全新构建还需指定上面的 `MVSDK_ROOT`。
+- 相机启动时加载 [camera/mind_camera.cfg](camera/mind_camera.cfg)，修改后重启生效。查看 `exposure` 段的自动曝光开关 `ae_enable` 和曝光时间 `exp_time`、`user_exposure_time`（单位 µs）。模拟增益 `analog_gain` 乘以相机 SDK 提供的 `fAnalogGainStep` 即为实际放大倍数。默认图像为 1280 × 1024，须与[相机内参](camera/mindvision_intrinsics.yml)匹配。
+- `camera_input.serial_device` 默认为 `/dev/ttyACM0`，115200、8N1。反馈和控制共用串口，姿态历史默认保留 256 包，匹配时允许的最大样本年龄为 50 ms。待发队列（`serial_send_buffer_capacity`）默认容纳 8 包，满时覆盖最早的待发包。
 
 ```sh
-cmake -S . -B build -DIMCA_WITH_OPENVINO=ON \
-  -DOpenVINO_DIR="$HOME/.local/opt/imca-openvino/openvino/cmake"
-cmake --build build --target imca_vision openvino_inference_test -j6
+# 有窗口，省略配置路径时使用项目默认 YAML
+./build/imca_vision yaml/imca_vision.yaml
+# 无窗口，按 Ctrl+C 或发送 SIGTERM 退出
+./build/imca_vision yaml/imca_vision.yaml --headless
 ```
 
-将 `OpenVINO_DIR` 指向含 `OpenVINOConfig.cmake` 的目录。在 YAML 中用 `detector.backend` 选择后端，停用的后端不读取模型路径。`cuda` 使用 `cuda_engine_path`，`openvino` 使用 `model_path`。选择 OpenVINO 后可执行 `./build/openvino_inference_test yaml/imca_vision.yaml`。原来的 `cpu` 选项和 `cuda_fp16` 开关已移除。
+`--headless` 只关闭窗口，控制和录像开关独立生效。PnP 和跟踪在工作线程运行，GUI 主线程读取最新渲染结果，默认显示上限为 10 Hz。
 
-| OpenVINO 模型（相对 YAML 文件） | input_width × input_height |
-| --- | --- |
-| `../models/armor_yolo11n_pose_960_fp16.onnx` | 960 × 960 |
-| `../models/armor_yolo11n_pose_640_ov_fp32.xml` | 640 × 640 |
-| `../models/armor_yolo11n_pose_640_ov_int8.xml` | 640 × 640 |
+## 检测与分类
 
-IR 格式的 XML 和同名 BIN 文件需要放在同一目录。
+在 YAML 中用 `detector.backend` 选择检测后端。模型路径相对 YAML 文件解析。编译时可同时启用三个后端，运行时只加载所选后端的检测模型。
+
+| 后端 | 检测方式 | 配置 |
+| --- | --- | --- |
+| `tradition`（默认，省略时也使用） | 传统灯条配对，无需检测模型 | `light_bar.target_color` 默认为 `blue`，可选 `red` 或 `any` |
+| `cuda` | TensorRT RTX 和 CUDA Runtime | `detector.cuda_engine_path` 指向 `.engine`，精度由引擎决定 |
+| `openvino` | OpenVINO Runtime CPU 推理 | `detector.model_path` 指向 ONNX 或 IR XML，同名 BIN 与 XML 放在一起 |
+
+分类器独立于检测后端。默认 `classifier.enabled: 1`，即使使用传统检测也会通过 OpenCV DNN 在 CPU 上加载 [LeNet5-focus.onnx](models/LeNet5-focus.onnx)。关闭分类器时，只有类别未知的候选才会用非 `unknown` 的 `classifier.fallback_target_class` 补全类别。
+
+### 可选推理后端与离线测速
+
+以下命令分别在已配置 SDK 的构建目录中启用对应后端。CUDA 需要 CUDA Toolkit 和 TensorRT RTX SDK，必要时加 `-DCUDAToolkit_ROOT=/usr/local/cuda`。将 `OpenVINO_DIR` 指向包含 `OpenVINOConfig.cmake` 的目录。
+
+```sh
+# 将 YAML 中的 detector.backend 设为 cuda
+cmake -S . -B build -DIMCA_WITH_TENSORRT_RTX=ON -DTENSORRT_RTX_ROOT=/path/to/TensorRT-RTX
+cmake --build build --target imca_vision tensorrt_inference_test -j6
+./build/tensorrt_inference_test yaml/imca_vision.yaml
+
+# 将 YAML 中的 detector.backend 设为 openvino
+cmake -S . -B build -DIMCA_WITH_OPENVINO=ON -DOpenVINO_DIR=/path/to/openvino/cmake
+cmake --build build --target imca_vision openvino_inference_test -j6
+./build/openvino_inference_test yaml/imca_vision.yaml
+```
+
+`detector.input_width` 和 `input_height` 必须匹配模型输入。默认的 `armor_yolo11n_pose_960_fp16_rtx.engine` 和 `armor_yolo11n_pose_960_fp16.onnx` 使用 960 × 960。切换到 [models/](models/) 中的 `armor_yolo11n_pose_640_ov_fp32.xml` 或 `armor_yolo11n_pose_640_ov_int8.xml` 时，两项均改为 640。
+
+两个测速目标需单独构建，不在 CTest 中。它们检查所选后端，用随机图像预热 5 帧后统计 50 帧平均前向耗时，不连接相机或串口，也不评估精度。
+
+## 观测、跟踪与目标选择
+
+[ObservationPipeline::process](observation/observation_pipeline.cpp) 原地精修候选角点。启用分类器时，它会写回类别和置信度，并从候选列表中移除图像区域无效、置信度不足或属于忽略类别的候选。随后结合只读的跟踪先验做 PnP，缺少相机位姿时不生成三维观测。调用方复用 `ObservationResult` 缓冲，重置跟踪参考坐标原点时调用 `reset()`。
+
+- [track_pool](src/track_pool.cpp) 负责分配观测、建立和合并轨迹、清理过期轨迹。默认最多维护 4 条轨迹，普通目标连续命中 3 帧确认，前哨站在同一轨迹内累计命中 3 帧即可确认。
+- [前哨站模型](src/target_tracker.cpp) 使用 `tracker_outpost` 的三块错高装甲板，半径 0.275 m，间隔 120°。按 0°、+120°、−120° 的顺序，高度偏移分别为 −0.102、+0.102、0 m。初始时分别假设观测来自三块板中的一块，随观测更新逐步锁相。
+- [decision](src/decision_engine.cpp) 只从已确认轨迹中选择新主目标，默认优先前哨站。主动切换要求候选持续胜出 0.18 s，切换后冷却 0.30 s。遮挡时前哨站轨迹可保留 0.50 s，但主目标未锁相时失配超过 0.15 s、已锁相时超过 0.20 s 就停止跟随。
+
+## 同步录像与离线回放
+
+默认不录制。实机加 `--record DIR` 后，程序在指定目录中新建 `ekf-<启动时Unix纳秒>/`，保存无叠加的 `raw.mjpg`、采集时间、同步 IMU、逐帧识别跟踪结果和异步控制事件。**录制时默认仍会发送云台指令。**
+
+```sh
+# 实机录制，正常退出后再回放
+./build/imca_vision yaml/imca_vision.yaml --headless --record ./runs
+
+# 离线回放，将路径替换为终端打印的会话目录
+run="./runs/ekf-..."
+./build/recording_replay "$run" --check
+./build/recording_replay "$run"
+```
+
+`--check` 无窗口解码并检查索引、字节边界和时间顺序。省略时按采集时间差播放，按 Esc 退出。回放无需相机或串口。仅设置 `EKF_RECORD_DIR` 时仍保存 PNG 和 JSON，`--record` 优先。
+
+主帧、预览 CSV 和截图共用 8 个待执行任务的异步队列，满时丢弃最旧任务。正常退出会排空队列，写盘失败会告警并停止录制，视觉和控制继续运行。抽样、日志字段、丢帧排查及离线生成测试录像可查阅本地的 `RECORDING.md`。
 
 ## 离线回归测试
 
-在已配置好 SDK 的构建目录中执行以下命令。测试覆盖帧记录、检测解码、灯条识别、畸变投影、PnP、跟踪切换和伪串口收发，无需打开真实设备。GPU 推理测试独立运行。
+`BUILD_TESTING` 默认关闭。开启后还需要 OpenCV videoio（支持 MJPEG 解码）和伪终端所用的 libutil。测试覆盖模拟相机、伪串口、检测与分类、PnP、跟踪、控制和录像，无需连接实机。
 
 ```sh
 cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build -j6
-ctest --test-dir build --output-on-failure
+(cd build && ctest --output-on-failure)
 ```
 
-## 视觉观测模块
+默认直瞄时飞行时间为零。`aim_actuator_test` 和 `control_scheduler_test` 均要求命中时刻晚于发射时刻，使用这份配置运行时会在相关断言处失败。
 
-[observation/](observation/) 集中管理图像推理、灯条精修和三维观测。相机驱动与串口采集分别留在 `camera/` 和 `io/`，跟踪更新与控制调度留在 `src/`。
+## 云台控制与离线计时
 
-| 文件 | 职责 |
-| --- | --- |
-| [frame_pipeline.hpp](observation/frame_pipeline.hpp) | 同一帧的图像、姿态、预处理和推理结果交接 |
-| [armor_pose_detector.cpp](observation/armor_pose_detector.cpp)、[armor_pose_decode.cpp](observation/armor_pose_decode.cpp) | TensorRT RTX 与 OpenVINO 推理、候选解码 |
-| [light_bar_detection.cpp](observation/light_bar_detection.cpp)、[light_bar_refinement.cpp](observation/light_bar_refinement.cpp) | 灯条配对与角点精修 |
-| [pnp_solver.cpp](observation/pnp_solver.cpp) | 畸变投影、PnP 位姿解算和质量校验 |
-| [observation_frame.cpp](observation/observation_frame.cpp) | 预测先验匹配、相机外参和跟踪坐标转换 |
-| [observation_pipeline.cpp](observation/observation_pipeline.cpp) | 从检测结果生成本帧的三维观测、轮廓和可选录像数据 |
+默认 `gimbal.aim.ballistic: 0`，按视线直瞄，不做弹道补偿。MPC 内部按 `[yaw, pitch]` 使用弧度，抬头时 Pitch 为正。串口反馈和指令均使用度，抬头时 Pitch 为负。发送时按 `[pitch, yaw]` 排列，Pitch 取反，Yaw 保持方向。
 
-推理完成后调用 `ObservationPipeline::process`。该接口原地精修检测框，仅读取跟踪器状态。调用方复用 `ObservationResult` 缓冲，先消费本帧观测再处理下一帧。同步模式下缺少姿态时不产生三维观测。重置跟踪参考坐标原点时调用 `reset()`。
+默认运动学 MPC 每 2 ms 调度一次（`gimbal.control_period_seconds: 0.002`，500 Hz）。`gimbal.dt` 是每个预测步的时长（秒），`gimbal.horizon` 是预测步数，预测时域为 `gimbal.dt × gimbal.horizon` 秒。首次跟踪和超时重捕获时从反馈初始化。连续跟踪且控制周期短于预测步长时，从上一条指令的角度和速度沿首段加速度推进一个控制周期。下位机负责角度闭环。控制周期以[主程序 YAML](yaml/imca_vision.yaml) 为准，[串口文档](io/README.md) 中的 50 ms（20 Hz）控制周期说明已过时。
 
-## 数据流
+`gimbal.command_delay_seconds` 是生成瞄准参考时额外提前的时间（秒），不改变控制调度周期。启用执行机构模型（`gimbal.actuator.enabled: 1`）时不再叠加这段提前量。
 
-```text
-迈德威视相机 → BGR 帧 ─┐
-                       ├→ 检测 → PnP → 关联与跟踪 → MPC → 串口角度指令
-串口姿态 → 按采集时间对齐 ┘
-```
+Yaw ±90° 和 Pitch ±40° 使用串口固定零位。当前相机适配层将底座姿态设为单位旋转，要求 IMU 零位与机械中位一致。底座独立旋转时需要额外的基座姿态或关节反馈。475°/s 与两轴加速度是规划约束，实际能力需实测。
 
-串口协议、缓冲和时间匹配见 [io/README.md](io/README.md)。相机 SDK 和设备说明见 [camera/README.md](camera/README.md)。
+启用 `BUILD_TESTING` 并构建后，设置 `IMCA_CONTROL_BENCH` 可让 [control_scheduler_test](tests/control_scheduler_test.cpp) 进入离线计时分支。每个场景运行 5 秒，固定姿态，每 10 ms 发布一次合成目标。模拟发送回调检查角度限位并记录指令间隔，不打开设备。计时结束后程序直接返回，跳过后续常规回归断言，包括飞行时间检查。
 
-主要参数位于 [yaml/imca_vision.yaml](yaml/imca_vision.yaml)：
-
-- `camera_input` 配置图像尺寸、轮询和串口收发缓冲。
-- `detector`、`light_bar`、`pnp` 配置目标检测与位姿解算。
-- `camera`、`tracker`、`association` 配置坐标外参、滤波和数据关联。
-- `gimbal` 配置控制周期、MPC 和执行机构模型。串口协议只下发角度指令。
-
-`io/` 目录可单独构建串口接收与发送工具。根目录的 `imca_vision` 是完整相机视觉控制程序。
-
-### 云台控制与离线计时
-
-默认运动学 MPC 每 1 ms 调度一次，预测 40 步，每步 10 ms。首次跟踪和超时重捕获时从反馈初始化，连续跟踪时从上一条指令的角度和速度沿首段加速度推进 1 ms。下位机负责角度闭环。静止目标、反馈与指令均已接近且轴速很低时保持角度，运动期间保留小于 0.09° 的增量。
-
-Yaw ±90° 和 Pitch ±40° 使用串口的固定零位。当前相机适配层将底座姿态设为单位旋转，要求 IMU 零位与机械中位一致。底座独立旋转时需要额外的基座姿态或关节反馈。475°/s 与两轴加速度是规划约束，实际能力需实测。
-
-启用 `BUILD_TESTING` 后可运行两个 5 秒离线场景。每 10 ms 发布一次合成目标，姿态固定，使用实际参考生成与控制调度线程，发送回调只记录时间。测试不打开设备。
-
-```bash
+```sh
 for mode in smooth step; do
     IMCA_CONTROL_BENCH=$mode EKF_CONTROL_CSV=build/$mode.csv \
-        build/control_scheduler_test yaml/imca_vision.yaml
+        ./build/control_scheduler_test yaml/imca_vision.yaml
 done
 ```
 
 `smooth` 模拟横向往复，`step` 每 500 ms 在 ±1.35 rad 间切换。CSV 中 `sent_ns - control_unix_ns` 是进入调度后到模拟发送完成的时间，另加 `lateness_s` 可计入唤醒延迟。`skipped_ticks` 为累计跳过周期数。
 
-无窗口运行：`./build/imca_vision [config.yaml] --headless`。此模式不创建窗口，使用 SIGINT/SIGTERM 退出。
-PnP/EKF 在独立工作线程运行，GUI 主线程消费最新渲染图像；显示限频仍由 `max_refresh_hz` 控制。
-设置 `EKF_RECORD_DIR` 开启异步逐帧录像，最多缓存 8 帧，过载时丢弃最旧待录帧，正常退出时排空队列。
+### 线程与性能诊断
 
-第三阶段调优开关（默认沿用系统调度）：
-- `EKF_CONTROL_CPU=2` 将控制线程绑定到指定逻辑 CPU；同样支持 `TRACKING`、`INFERENCE`、`CAPTURE`、`RECORDING` 角色。
-- `EKF_CONTROL_FIFO_PRIORITY=20` 显式请求 FIFO 实时优先级；需要系统授予相应权限，失败会打印原因并继续运行。
-- `EKF_INLINE_CAPTURE=1` 将相机读取和预处理并入推理线程，用于与默认预取线程进行 A/B 对比。
-- `EKF_TIMING_CSV=/tmp/timing.csv` 中的 `capture_wait` 单独统计 SDK 等待时间。结合 inference、pipeline_queue 和 capture_to_tracking 的 p95 决定采集线程模式。
-CUDA 后端已复用 pinned host/device 缓冲和非阻塞 stream；继续保留完成同步，确保 CPU 解码读取到完整结果。
+- 默认沿用系统调度。`EKF_CONTROL_CPU=2` 将控制线程绑定到指定逻辑 CPU，`EKF_CONTROL_FIFO_PRIORITY=20` 请求 FIFO 实时优先级，需要相应权限。将 `CONTROL` 替换为 `TRACKING`、`INFERENCE`、`CAPTURE` 或 `RECORDING` 可配置其他线程。
+- `EKF_INLINE_CAPTURE=1` 将相机读取和预处理并入推理线程，可与默认预取线程对比。`EKF_TIMING_CSV=/tmp/timing.csv` 输出分阶段耗时，其中 `capture_wait` 单独统计 SDK 等待时间。
 
-预览 CSV 和周期截图也由异步录像线程写入。队列统一最多保留 8 个任务，过载时丢弃最旧待执行任务；截图持有独立图像副本。正常关闭等待已保留任务写完，写盘错误在后续入队或显式 finish 时报告。
+## 项目结构
 
+| 目录 | 职责 |
+| --- | --- |
+| [camera/](camera/README.md)、[io/](io/README.md) | MindVision 采集、串口协议和姿态时间匹配，串口工具可单独构建 |
+| [tradition/](tradition/)、[observation/](observation/) | 传统灯条检测、网络推理与解码、角点精修、分类、PnP 和跟踪坐标转换 |
+| [src/](src/)、[include/](include/) | [主程序](src/main.cpp)、数据关联、轨迹管理、瞄准参考、控制调度、录像与回放及公共接口 |
+| [yaml/](yaml/)、[models/](models/)、[tests/](tests/) | 运行配置、模型和离线测试 |
 
-
-
-最后，感谢同济大学sp_25视觉方案开源，感谢上海科技大学视觉开源。
+感谢同济大学 sp_25 视觉方案开源，感谢上海科技大学视觉开源。

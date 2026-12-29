@@ -218,16 +218,23 @@ AppConfig load_config(const std::filesystem::path& path) {
             invalid("gimbal.servo_time_constant: inverse servo compensation has been removed; delete this field");
         if (g.enabled && !integer(camera,"use_synchronized_pose",0,1))
             invalid("gimbal requires camera.use_synchronized_pose=1");
+        const auto parse_aim = [&](const cv::FileNode& a, const AimConfig& base) {
+            AimConfig out = base;
+            if(!a["plate_tracking"].empty())out.plate_tracking=integer(a,"plate_tracking",0,1)!=0;
+            if(!a["ballistic"].empty())out.ballistic=integer(a,"ballistic",0,1)!=0;
+            if(!a["projectile_speed_mps"].empty())out.projectile_speed=scalar(a,"projectile_speed_mps",kPositive);
+            if(!a["gravity_mps2"].empty())out.gravity=scalar(a,"gravity_mps2",0);
+            if(!a["max_flight_seconds"].empty())out.max_flight_seconds=scalar(a,"max_flight_seconds",kPositive);
+            if(!a["intercept_tolerance_m"].empty())out.intercept_tolerance_m=scalar(a,"intercept_tolerance_m",kPositive);
+            if(!a["min_view_cosine"].empty())out.min_view_cosine=scalar(a,"min_view_cosine",0,1);
+            if(!a["switch_penalty_m"].empty())out.switch_penalty_m=scalar(a,"switch_penalty_m",0);
+            return out;
+        };
         if (!gimbal["aim"].empty()) {
-            const auto a=mapping(gimbal,"aim");
-            if(!a["plate_tracking"].empty())g.aim.plate_tracking=integer(a,"plate_tracking",0,1)!=0;
-            if(!a["ballistic"].empty())g.aim.ballistic=integer(a,"ballistic",0,1)!=0;
-            if(!a["projectile_speed_mps"].empty())g.aim.projectile_speed=scalar(a,"projectile_speed_mps",kPositive);
-            if(!a["gravity_mps2"].empty())g.aim.gravity=scalar(a,"gravity_mps2",0);
-            if(!a["max_flight_seconds"].empty())g.aim.max_flight_seconds=scalar(a,"max_flight_seconds",kPositive);
-            if(!a["intercept_tolerance_m"].empty())g.aim.intercept_tolerance_m=scalar(a,"intercept_tolerance_m",kPositive);
-            if(!a["min_view_cosine"].empty())g.aim.min_view_cosine=scalar(a,"min_view_cosine",0,1);
-            if(!a["switch_penalty_m"].empty())g.aim.switch_penalty_m=scalar(a,"switch_penalty_m",0);
+            g.aim = parse_aim(mapping(gimbal, "aim"), g.aim);
+        }
+        if (!gimbal["aim_outpost"].empty()) {
+            g.outpost_aim = parse_aim(mapping(gimbal, "aim_outpost"), g.aim);
         }
         if (!gimbal["actuator"].empty()) {
             const auto a=mapping(gimbal,"actuator");
@@ -238,6 +245,9 @@ AppConfig load_config(const std::filesystem::path& path) {
         }
         const GimbalMpc validate(g);
         const AimReferenceGenerator validate_aim(g.aim);
+        if (g.outpost_aim) {
+            const AimReferenceGenerator validate_outpost_aim(*g.outpost_aim);
+        }
         if(g.actuator.enabled){const ActuatorMpc validate_actuator(g,g.actuator);}
     }
     config.camera_input.width = integer(camera_input, "width", 1);
@@ -384,7 +394,22 @@ AppConfig load_config(const std::filesystem::path& path) {
         scalar(pnp, "max_reprojection_error_px", kPositive),
         scalar(pnp, "min_armor_area_px", kPositive)};
     if(!pnp["yaw_only_enabled"].empty())config.pnp.yaw_only_enabled=integer(pnp,"yaw_only_enabled",0,1)!=0;
+    if(!pnp["outpost_yaw_only_enabled"].empty())config.pnp.outpost_yaw_only_enabled=integer(pnp,"outpost_yaw_only_enabled",0,1)!=0;
     if(!pnp["yaw_support_from_tracker"].empty())config.pnp.yaw_support_from_tracker=integer(pnp,"yaw_support_from_tracker",0,1)!=0;
+    if(!pnp["vehicle_pitch_prior_enabled"].empty())
+        config.pnp.vehicle_pitch_prior_enabled=integer(pnp,"vehicle_pitch_prior_enabled",0,1)!=0;
+    if(!pnp["vehicle_pitch_prior_sigma_rad"].empty())
+        config.pnp.vehicle_pitch_prior_sigma_rad=scalar(pnp,"vehicle_pitch_prior_sigma_rad",kPositive,CV_PI);
+    if(!pnp["outpost_pitch_prior_sigma_rad"].empty())
+        config.pnp.outpost_pitch_prior_sigma_rad=scalar(pnp,"outpost_pitch_prior_sigma_rad",kPositive,CV_PI);
+    if(!pnp["position_noise_floor_m"].empty())
+        config.pnp.position_noise_floor_m=scalar(pnp,"position_noise_floor_m",0.0,0.5);
+    if(!pnp["rotation_noise_floor_rad"].empty())
+        config.pnp.rotation_noise_floor_rad=scalar(pnp,"rotation_noise_floor_rad",0.0,1.0);
+    if(!pnp["outpost_position_noise_floor_m"].empty())
+        config.pnp.outpost_position_noise_floor_m=scalar(pnp,"outpost_position_noise_floor_m",0.0,0.5);
+    if(!pnp["outpost_rotation_noise_floor_rad"].empty())
+        config.pnp.outpost_rotation_noise_floor_rad=scalar(pnp,"outpost_rotation_noise_floor_rad",0.0,1.0);
     if (config.pnp.camera_matrix(0, 0) <= 0 || config.pnp.camera_matrix(1, 1) <= 0 ||
         config.pnp.camera_matrix(2, 2) != 1) {
         invalid("camera_matrix");
@@ -482,25 +507,39 @@ AppConfig load_config(const std::filesystem::path& path) {
     }
 
     // 旧配置只覆盖 3 至 16 维。当前每块板最多贡献 6 维，为旧配置补齐 17 至 24 维阈值。
-    constexpr std::size_t legacy_limit_count = 14;
-    constexpr std::array extra_limits{33.409, 34.805, 36.191, 37.566,
-                                      38.932, 40.289, 41.638, 42.980};
-    constexpr std::size_t limit_count = legacy_limit_count + extra_limits.size();
-    std::array<double, limit_count> chi_square_limits{};
-    if (association["chi_square_limits"].size() == legacy_limit_count) {
-        const auto legacy = array<legacy_limit_count>(association, "chi_square_limits", kPositive);
-        std::copy(legacy.begin(), legacy.end(), chi_square_limits.begin());
-        std::copy(extra_limits.begin(), extra_limits.end(), chi_square_limits.begin() + legacy_limit_count);
-    } else {
-        chi_square_limits = array<limit_count>(association, "chi_square_limits", kPositive);
+    const auto parse_association = [&](const cv::FileNode& node, const AssociationConfig* base) {
+        AssociationConfig out = base ? *base : AssociationConfig{};
+        constexpr std::size_t legacy_limit_count = 14;
+        constexpr std::array extra_limits{33.409, 34.805, 36.191, 37.566,
+                                          38.932, 40.289, 41.638, 42.980};
+        constexpr std::size_t limit_count = legacy_limit_count + extra_limits.size();
+        if (!base || !node["chi_square_limits"].empty()) {
+            std::array<double, limit_count> chi_square_limits{};
+            if (node["chi_square_limits"].size() == legacy_limit_count) {
+                const auto legacy = array<legacy_limit_count>(node, "chi_square_limits", kPositive);
+                std::copy(legacy.begin(), legacy.end(), chi_square_limits.begin());
+                std::copy(extra_limits.begin(), extra_limits.end(), chi_square_limits.begin() + legacy_limit_count);
+            } else {
+                chi_square_limits = array<limit_count>(node, "chi_square_limits", kPositive);
+            }
+            out.chi_square_limits = chi_square_limits;
+        }
+        if (!base || !node["yaw_gate_deg"].empty())
+            out.yaw_gate = scalar(node, "yaw_gate_deg", kPositive, 180) * kRadians;
+        if (!base || !node["min_view_cosine"].empty())
+            out.min_view_cosine = scalar(node, "min_view_cosine", -1, 1);
+        if (!base || !node["unmatched_observation_cost"].empty())
+            out.unmatched_observation_cost = scalar(node, "unmatched_observation_cost", 0);
+        if (!base || !node["unmatched_slot_cost"].empty())
+            out.unmatched_slot_cost = scalar(node, "unmatched_slot_cost", 0);
+        if (!base || !node["min_single_likelihood_ratio"].empty())
+            out.min_single_likelihood_ratio = scalar(node, "min_single_likelihood_ratio", 1);
+        return out;
+    };
+    config.association = parse_association(association, nullptr);
+    if (!root["association_outpost"].empty()) {
+        config.outpost_association = parse_association(mapping(root, "association_outpost"), &config.association);
     }
-    config.association = {
-        chi_square_limits,
-        scalar(association, "yaw_gate_deg", kPositive, 180) * kRadians,
-        scalar(association, "min_view_cosine", -1, 1),
-        scalar(association, "unmatched_observation_cost", 0),
-        scalar(association, "unmatched_slot_cost", 0),
-        scalar(association, "min_single_likelihood_ratio", 1)};
 
     auto& style = config.style;
     style.observation_color = color(display, "observation_bgr");
@@ -555,16 +594,21 @@ AppConfig load_config(const std::filesystem::path& path) {
         if (!tp["confirm_hits"].empty()) p.confirm_hits = static_cast<std::size_t>(integer(tp, "confirm_hits", 1, 20));
         if (!tp["tentative_timeout_s"].empty()) p.tentative_timeout_s = scalar(tp, "tentative_timeout_s", kPositive, 5.0);
         if (!tp["coast_timeout_s"].empty()) p.coast_timeout_s = scalar(tp, "coast_timeout_s", kPositive, 5.0);
+        if (!tp["outpost_coast_timeout_s"].empty()) p.outpost_coast_timeout_s = scalar(tp, "outpost_coast_timeout_s", kPositive, 5.0);
         if (!tp["max_match_position_error_m"].empty())
             p.max_match_position_error_m = scalar(tp, "max_match_position_error_m", kPositive, 5.0);
         if (!tp["spawn_cluster_distance_m"].empty())
             p.spawn_cluster_distance_m = scalar(tp, "spawn_cluster_distance_m", kPositive, 5.0);
+        if (!tp["same_plate_spawn_suppress_distance_m"].empty())
+            p.same_plate_spawn_suppress_distance_m = scalar(tp, "same_plate_spawn_suppress_distance_m", 0.0, 2.0);
         if (!tp["duplicate_merge_distance_m"].empty())
             p.duplicate_merge_distance_m = scalar(tp, "duplicate_merge_distance_m", 0.0, 2.0);
         if (!tp["duplicate_merge_frames"].empty())
             p.duplicate_merge_frames = static_cast<std::size_t>(integer(tp, "duplicate_merge_frames", 1, 30));
         if (!tp["confirmed_cost_bonus"].empty()) p.confirmed_cost_bonus = scalar(tp, "confirmed_cost_bonus", 0.0, 50.0);
         if (!tp["primary_cost_bonus"].empty()) p.primary_cost_bonus = scalar(tp, "primary_cost_bonus", 0.0, 50.0);
+        if (!tp["protect_default_primary"].empty())
+            p.protect_default_primary = integer(tp, "protect_default_primary", 0, 1) != 0;
     }
 
     if (!root["decision"].empty()) {
@@ -583,6 +627,10 @@ AppConfig load_config(const std::filesystem::path& path) {
             d.switch_cooldown_seconds = scalar(dec, "switch_cooldown_seconds", 0.0, 5.0);
         if (!dec["acquire_coast_limit_s"].empty()) d.acquire_coast_limit_s = scalar(dec, "acquire_coast_limit_s", 0.0, 5.0);
         if (!dec["lock_coast_limit_s"].empty()) d.lock_coast_limit_s = scalar(dec, "lock_coast_limit_s", 0.0, 5.0);
+        if (!dec["outpost_acquire_coast_limit_s"].empty())
+            d.outpost_acquire_coast_limit_s = scalar(dec, "outpost_acquire_coast_limit_s", 0.0, 5.0);
+        if (!dec["outpost_lock_coast_limit_s"].empty())
+            d.outpost_lock_coast_limit_s = scalar(dec, "outpost_lock_coast_limit_s", 0.0, 5.0);
         if (!dec["occlusion_shield_s"].empty()) d.occlusion_shield_s = scalar(dec, "occlusion_shield_s", 0.0, 5.0);
     }
 

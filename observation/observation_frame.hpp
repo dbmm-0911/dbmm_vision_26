@@ -46,9 +46,16 @@ private:
         ArmorClass armor_class = ArmorClass::Unknown;
     };
     std::vector<Candidate> candidates_;
-    std::optional<YawConstraint> yaw_;
+    std::optional<cv::Matx33d> optical_from_level_;
+    std::optional<double> support_mount_pitch_;
     std::optional<double> default_mount_pitch_;
     std::optional<double> outpost_mount_pitch_;
+    bool yaw_only_enabled_ = false;
+    bool outpost_yaw_only_enabled_ = false;
+    bool yaw_support_allowed_ = false;
+    bool vehicle_pitch_prior_enabled_ = false;
+    double vehicle_pitch_prior_sigma_rad_ = 0.22;
+    double outpost_pitch_prior_sigma_rad_ = 0.12;
 };
 
 /// 将 PnP 位姿转换为跟踪坐标系下的观测，并保存同步坐标系的参考原点。

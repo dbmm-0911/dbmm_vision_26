@@ -3,6 +3,7 @@
 #include "xyz_mpc.hpp"
 #include "camera_frame.hpp"
 #include "aim_config.hpp"
+#include "armor_class.hpp"
 #include <cstdint>
 #include <optional>
 #include <limits>
@@ -12,7 +13,11 @@ namespace ekf {
 struct GimbalConfig {
     bool enabled = false;
     AimConfig aim;
+    std::optional<AimConfig> outpost_aim;
     ActuatorConfig actuator;
+    const AimConfig& aim_for(ArmorClass cls) const {
+        return (cls == ArmorClass::Outpost && outpost_aim) ? *outpost_aim : aim;
+    }
     MotionMpcConfig mpc{.horizon=20, .dt=0.05, .position_weight=80,
                         .velocity_weight=1, .acceleration_weight=0.005, .max_iterations=600};
     cv::Vec2d max_rate{3,2};                 // yaw、pitch，rad/s

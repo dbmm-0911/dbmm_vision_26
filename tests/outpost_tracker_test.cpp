@@ -540,6 +540,47 @@ int main(int argc, char** argv) {
         }
     }
 
+    // P1-3 回归：未锁相单板连续跟踪期间，3 个错高假设平分时最优假设不得因微弱 NIS 抖动反复翻牌导致中心 Z 跳变。
+    {
+        TargetTracker hyst_tracker(app.tracker, outpost_cfg, app.association);
+        constexpr double hdt = 0.035;
+        RobotState truth = RobotState::Zero();
+        truth.head<3>() << 2.3, -0.05, 0.78;
+        truth[9] = std::numbers::pi + 0.35;
+        truth[10] = -0.8 * std::numbers::pi;
+        truth[12] = 0.275;
+        std::optional<std::size_t> initial_best_slot;
+        std::optional<double> prev_center_z;
+        int slot_flips = 0;
+        int z_jumps = 0;
+        for (int k = 0; k < 10; ++k) {
+            const auto plate = oracle_plate(outpost_cfg, truth, 0, 0);
+            PlateMeasurement m{};
+            m.center = plate.center + cv::Vec3d(0.008 * std::sin(k * 1.7), 0.004 * std::cos(k * 2.1),
+                                                0.006 * std::sin(k * 1.3));
+            cv::Matx33d jitter;
+            cv::Rodrigues(cv::Vec3d(0.015 * std::sin(k), 0.02 * std::cos(k * 1.5), 0.01 * std::sin(k * 2.3)), jitter);
+            m.rotation = jitter * plate.rotation;
+            const cv::Vec3d n = (*m.rotation) * cv::Vec3d(0, 0, -1);
+            m.yaw = std::atan2(n[1], n[0]);
+            m.quality = 0.9;
+            m.armor_class = ArmorClass::Outpost;
+            m.class_confidence = 0.99F;
+            const auto step = hyst_tracker.step({m}, camera.origin, k == 0 ? 0.0 : hdt);
+            check(step.associated == 1 && step.active_hypotheses == 3 && !step.phase_locked,
+                  "expected 3-hypothesis single-plate tracking in hysteresis test");
+            const std::size_t cur_slot = step.matches.front().slot;
+            const double cur_z = hyst_tracker.active_tracker().center()[2];
+            if (initial_best_slot && cur_slot != *initial_best_slot) ++slot_flips;
+            if (prev_center_z && std::abs(cur_z - *prev_center_z) > 0.08) ++z_jumps;
+            initial_best_slot = cur_slot;
+            prev_center_z = cur_z;
+            truth[9] = wrap_angle(truth[9] + truth[10] * hdt);
+        }
+        check(slot_flips == 0 && z_jumps == 0,
+              "pre-lock hypothesis hysteresis failed: spurious slot flip or center Z jump on single plate");
+    }
+
     std::cout << "outpost_tracker_test passed\n";
     return 0;
 }

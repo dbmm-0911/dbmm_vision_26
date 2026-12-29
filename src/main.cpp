@@ -54,21 +54,28 @@ void show(GuiDispatch& gui, const std::string& window, cv::Mat image, const ekf:
 
 }  // namespace
 
-int run_tracking(int argc, char** argv, GuiDispatch& gui) {
+int run_tracking(int argc, char** argv, GuiDispatch& gui, const char* video_dir) {
     imca::configure_thread("TRACKING");
     using namespace imca;
     const auto application_started = Clock::now();
     if (argc > 2) {
-        std::cerr << "Usage: " << argv[0] << " [config.yaml] [--headless]\n";
+        std::cerr << "Usage: " << argv[0] << " [config.yaml] [--headless] [--record DIR]\n";
         return 1;
     }
     try {
         const auto config_path = argc == 2 ? argv[1] : IMCA_DEFAULT_CONFIG_PATH;
         const auto config = ekf::load_config(config_path);
-        std::optional<ekf::AsyncFrameRecorder> recorder;
-        if (const auto* path=std::getenv("EKF_RECORD_DIR");path && *path) {
-            recorder.emplace(path, config_path);
-            std::cout << "Vision recording: " << recorder->directory() << '\n';
+        std::optional<ekf::AsyncFrameRecorder> session;
+        const auto* path=video_dir ? video_dir : std::getenv("EKF_RECORD_DIR");
+        if (path && *path) {
+            try {
+                session.emplace(path,config_path,video_dir!=nullptr);
+                session->metadata(config,IMCA_CAMERA_CONFIG_PATH);
+                std::cout << "Vision recording: " << session->directory() << std::endl;
+            } catch (const std::exception& e) {
+                std::cerr << "Recording disabled for " << path << ": " << e.what() << '\n';
+                session.reset();
+            }
         }
         ekf::CameraFrameReader reader(config.camera_input, config.gimbal.enabled);
         std::cout << "Gimbal serial: " << config.camera_input.serial_device << " @ " << config.camera_input.serial_baud
@@ -105,14 +112,17 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
         ekf::ObservationPipeline observation(config);
         ekf::ObservationResult result;
         ekf::TrackPool track_pool(config.tracker, config.outpost_tracker,
-                                  config.association, config.track_pool);
+                                  config.association, config.track_pool,
+                                  config.outpost_association);
         ekf::DecisionEngine decision_engine(config.decision);
         const ekf::RobotTracker idle_tracker(config.tracker);
         std::optional<ekf::ControlScheduler> gimbal;
+        ekf::ControlScheduler::Observe observe;
+        if (session) observe=[&session](const ekf::ControlReport& r) { session->control(r); };
         if (config.gimbal.enabled) gimbal.emplace(config.gimbal,
             [&reader](std::uint64_t ns,cv::Vec2d angle,double distance) {
                 reader.command_gimbal(ns,angle,distance);
-            }, [&reader] { return reader.latest_feedback(); });
+            }, [&reader] { return reader.latest_feedback(); },std::move(observe));
         ekf::ControlReport control;
         const auto stop_gimbal = [&](const std::string& reason) {
             if (gimbal) gimbal->clear(reason);
@@ -131,7 +141,16 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
         std::optional<ekf::XYZPreview> xyz_preview;
         if (!gimbal && config.show_xyz_mpc) xyz_preview.emplace();
         ekf::GimbalFeedback preview_feedback(config.gimbal);
-        ekf::AimReferenceGenerator preview_generator(config.gimbal.aim);
+        ekf::AimReferenceGenerator preview_generator_default(config.gimbal.aim);
+        ekf::AimReferenceGenerator preview_generator_outpost(
+            config.gimbal.outpost_aim.value_or(config.gimbal.aim));
+        auto preview_generator_for = [&](ekf::ArmorClass cls) -> ekf::AimReferenceGenerator& {
+            return cls == ekf::ArmorClass::Outpost ? preview_generator_outpost : preview_generator_default;
+        };
+        auto reset_preview_generators = [&] {
+            preview_generator_default.reset();
+            preview_generator_outpost.reset();
+        };
         ekf::AimPreview preview;
         std::optional<ekf::GimbalMpc> preview_mpc;
         if (config.reference_preview && config.show_gimbal_mpc) {
@@ -144,7 +163,7 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
         unsigned preview_frames = 0;
         const auto clear_preview = [&](const char* reason) {
             preview = {};
-            preview_generator.reset();
+            reset_preview_generators();
             preview_feedback.reset();
             preview_status = reason;
         };
@@ -204,6 +223,12 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
             : Clock::duration::zero();
         auto next_refresh = Clock::now();
         std::cout << "Frame pipeline: " << (pipeline ? "on" : "off") << std::endl;
+        // 可选逐帧诊断，仅写文本，不复制图像。按序号与 EKF_RECORD_DIR 对齐。
+        std::ofstream tracking_trace;
+        if (const char* path = std::getenv("IMCA_TRACK_TRACE"); path && *path) {
+            tracking_trace.open(path, std::ios::app);
+            if (!tracking_trace) std::cerr << "Cannot open IMCA_TRACK_TRACE: " << path << '\n';
+        }
         std::ofstream age_trace;
         if (!gimbal) if (const char* path = std::getenv("IMCA_FRAME_AGE_TRACE")) age_trace.open(path);
         int key;
@@ -235,15 +260,33 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
             // 图像、姿态和 EKF 使用同一单调时钟，避免系统校时改变帧间隔。
             const auto frame_time = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(frame.captured_at.time_since_epoch()).count());
+            auto* recorder=session && session->active() ? &*session : nullptr;
             const auto frame_age = Seconds(Clock::now() - frame.captured_at).count();
             if (age_trace) age_trace << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count() << "," << frame_age * 1000 << "\n";
+            if (tracking_trace.is_open()) {
+                tracking_trace << "seq=" << frame.sequence << " capture_ns=" << frame_time
+                    << " age_ms=" << frame_age * 1000
+                    << " query_ns=" << static_cast<std::int64_t>(frame_time) - config.camera_input.imu_to_camera_offset.count()
+                    << " imu_ns=" << frame.latest_imu_mapped_ns << " received_ns=" << frame.latest_imu_received_ns
+                    << " imu_history_count=" << frame.imu_history_count
+                    << " imu_oldest_mapped_ns=" << frame.imu_oldest_mapped_ns
+                    << " imu_oldest_age_ns=" << frame.imu_oldest_age_ns
+                    << " imu_history_span_ns=" << frame.imu_history_span_ns
+                    << " before_ns=" << (frame.motion ? frame.motion->synchronized_ns : 0)
+                    << " after_ns=" << (frame.motion ? frame.motion->interpolation_end_ns : 0)
+                    << " resets=" << frame.clock_reset_count << " regressions=" << frame.timestamp_regression_count;
+            }
             if (gimbal && frame_age > config.gimbal.timeout_seconds) {
+                if (recorder) recorder->skip(frame,"age");
+                if (tracking_trace.is_open()) tracking_trace << " skip=age\n";
                 key = gui.waitKey(config.key_poll_ms);
                 continue;
             }
             // 用取图时间戳计算滤波步长。序号或时间戳未递增的帧不参与处理。
             if (previous_sequence && (*previous_sequence >= frame.sequence ||
                                       previous_timestamp_ns >= frame_time)) {
+                if (recorder) recorder->skip(frame,"non_increasing");
+                if (tracking_trace.is_open()) tracking_trace << " skip=non_increasing\n";
                 std::cerr << "Skipping non-increasing camera frame " << frame.sequence << '\n';
                 key = gui.waitKey(config.key_poll_ms);
                 continue;
@@ -311,16 +354,17 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
             if (gimbal) {
                 if (camera && decision.engage_gimbal && decision.control_tracker) {
                     const auto& control_target = *decision.control_tracker;
+                    auto& active_preview = preview_generator_for(decision.target_class);
                     if (decision.active_matched_this_frame && tracker.initialized()) {
-                        preview_generator.observe_center(tracker, frame_time);
+                        active_preview.observe_center(tracker, frame_time);
                     }
                     const bool fixed = tracker.initialized() &&
-                                       preview_generator.stationary_spin(tracker, frame_time);
+                                       active_preview.stationary_spin(tracker, frame_time);
                     gimbal->publish({fixed ? control_target.stationary_center_forecast() : control_target,
                                      frame.timestamp_ns, decision.last_update_utc, frame.sequence, *camera,
-                                     frame_time, decision.last_update_ns});
+                                     frame_time, decision.last_update_ns, decision.target_class});
                 } else {
-                    preview_generator.reset();
+                    reset_preview_generators();
                     stop_gimbal(decision.reason.empty()
                         ? "Stopped: target / pose unavailable" : decision.reason);
                 }
@@ -335,6 +379,28 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
             timing_sample[CaptureToTracking] = capture_to_tracking;
             timing_sample[CaptureToRead] = capture_to_tracking - timing_sample[PreRenderTotal];
 
+            if (tracking_trace.is_open()) {
+                tracking_trace << " dt_s=" << dt << " capture_to_tracking_ms=" << capture_to_tracking
+                    << " inference_ms=" << timing_sample[Inference] << " pose_ms=" << result.pose_ms
+                    << " camera=" << camera.has_value() << " detections=" << detections.size()
+                    << " measurements=" << observed.size() << " assigned=" << pool_step.assigned
+                    << " associated=" << pool_step.total_associated << " spawned=" << pool_step.spawned
+                    << " recovered=" << pool_step.recovered << " expired=" << pool_step.expired
+                    << " merged=" << pool_step.merged << " decision=" << ekf::decision_state_name(decision.state)
+                    << " primary=" << decision.active_track_id.value_or(0) << " reason=" << std::quoted(decision.reason);
+                for (const auto& det : detections)
+                    tracking_trace << " det=" << ekf::armor_class_name(det.armor_class) << ',' << det.class_confidence;
+                for (const auto& m : observed)
+                    tracking_trace << " obs=" << ekf::armor_class_name(m.armor_class) << ',' << m.center
+                                   << ',' << m.yaw.value_or(std::numeric_limits<double>::quiet_NaN());
+                for (const auto& t : pool_step.tracks) {
+                    tracking_trace << " track=" << t.id << ',' << ekf::track_lifecycle_name(t.lifecycle)
+                        << " hits=" << t.hit_frames << " coast_s=" << t.coast_s
+                        << " phase=" << t.active_hypotheses << " mean_nis=" << t.mean_nis << " center=" << t.center;
+                    for (const auto& m : t.matches) tracking_trace << " match=" << m.observation << '/' << m.slot;
+                }
+                tracking_trace << '\n';
+            }
             const bool refresh = gui.enabled() && pre_render_finished >= next_refresh;
             // 控制线程独立运行。只有显示和录像需要复制整条规划轨迹。
             if (gimbal && (refresh || recorder)) control = gimbal->report();
@@ -345,12 +411,36 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
                     recording.muzzle_assumed_camera = control.muzzle_assumed_camera;
                     recording.control_source_frame_ns = control.frame_ns;
                     recording.control_observation_ns = control.observation_ns;
-                    if (control.frame_ns == frame.timestamp_ns && control.command_ns) {
+                    recording.control_status=control.status;
+                    recording.control_sequence=control.source_sequence;
+                    recording.control_tick_ns=control.tick_steady_ns;
+                    recording.feedback_valid=control.feedback_valid;
+                    if (control.motion) recording.feedback_ns=control.motion->synchronized_ns;
+                    if (control.source_sequence==frame.sequence && control.frame_ns==frame.timestamp_ns && control.command_ns) {
                         recording.command_timestamp_ns = control.command_ns;
                         recording.command_sent_timestamp_ns = control.sent_ns;
                         if (control.plan) recording.command_angle = control.plan->command_angle;
                     }
                 }
+                recording.pool=pool_step;
+                for (const auto& t:pool_step.tracks) {
+                    if (const auto* target=track_pool.find_tracker(t.id)) {
+                        if (auto state=target->active_tracker().snapshot())
+                            recording.phases[t.id]={state->height_group,state->state[9],state->state[10]};
+                    }
+                }
+                recording.active_track_id=decision.active_track_id;
+                recording.decision=ekf::decision_state_name(decision.state);
+                recording.reason=decision.reason;
+                recording.aim_mode=ekf::aim_mode_name(decision.aim_mode);
+                recording.engage=decision.engage_gimbal;
+                recording.reset=decision.reset_controller;
+                recording.dt_s=dt;
+                recording.imu_query_ns=static_cast<std::int64_t>(frame_time)-config.camera_input.imu_to_camera_offset.count();
+                recording.capture_to_tracking_ms=capture_to_tracking;
+                recording.inference_ms=timing_sample[Inference];
+                recording.classification_ms=result.classification_ms;
+                recording.pose_ms=result.pose_ms;
                 recording.camera=camera;
                 recording.measurements=observed;
                 recording.tracker=tracker.snapshot();
@@ -387,10 +477,10 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
                 } else if (!tracker.initialized() ||
                            (frame_time-last_update_ns)*1e-9 > config.gimbal.timeout_seconds) {
                     preview = {};
-                    preview_generator.reset();
+                    reset_preview_generators();
                     preview_status = "Waiting for fresh target";
                 } else if (associated) {
-                    preview_generator.observe_center(tracker, frame_time);
+                    preview_generator_for(decision.target_class).observe_center(tracker, frame_time);
                 }
             }
             // 显示刷新独立限频。两次刷新之间的帧仍参与检测和跟踪。
@@ -467,8 +557,8 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
                     auto muzzle = preview_feedback.observer();
                     muzzle.position = camera->muzzle_origin.value_or(camera->origin);
                     const auto started = Clock::now();
-                    preview = preview_generator.preview(tracker, frame_time, muzzle,
-                                                        preview_feedback.state().angle[0]);
+                    preview = preview_generator_for(decision.target_class).preview(
+                        tracker, frame_time, muzzle, preview_feedback.state().angle[0]);
                     preview.solve_ms = milliseconds(started);
                     preview.camera_origin = !camera->muzzle_origin;
                     if (preview_mpc) {
@@ -548,7 +638,10 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
 
         if (gimbal) gimbal->stop();
         timings.flush();
-        if (recorder) recorder->finish();
+        if (session) {
+            try { session->finish(); }
+            catch (const std::exception& e) { std::cerr << "Incomplete recording: " << e.what() << '\n'; }
+        }
 
         return 0;
     } catch (const std::exception& error) {
@@ -559,16 +652,23 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui) {
 
 int main(int argc, char** argv) {
     bool headless = false;
+    const char* video_dir=nullptr;
     std::vector<char*> args{argv[0]};
     for (int i=1;i<argc;++i) {
         if (std::string(argv[i])=="--headless") headless=true;
-        else args.push_back(argv[i]);
+        else if (std::string(argv[i])=="--record") {
+            if (video_dir || ++i==argc || !*argv[i] || std::string_view(argv[i]).starts_with("--")) {
+                std::cerr << "Expected one --record DIR\n";
+                return 1;
+            }
+            video_dir=argv[i];
+        } else args.push_back(argv[i]);
     }
     GuiDispatch gui(!headless);
     std::atomic<bool> finished{false};
     int result=1;
     std::jthread tracking([&] {
-        result=run_tracking(static_cast<int>(args.size()),args.data(),gui);
+        result=run_tracking(static_cast<int>(args.size()),args.data(),gui,video_dir);
         finished=true;
     });
     try {

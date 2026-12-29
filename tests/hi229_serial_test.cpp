@@ -144,6 +144,9 @@ void framing() {
     check(first.read_pose(pose, 500) && pose.timestamp == 16, "missing frame after resync");
     a.disconnect();
     check(!first.read_pose(pose, -1), "disconnect did not wake reader");
+    Hi229Serial::Diagnostics d;
+    check(!first.bracket_at(Clock::now(), 50ms, &d) && !d.latest && !d.history_count &&
+          !d.oldest_mapped_ns && !d.history_span_ns && !d.oldest_age_ns, "disconnected history");
 }
 
 void history() {
@@ -191,6 +194,34 @@ void history() {
     check(!serial.read_pose(pose, 0), "unbounded history");
 }
 
+void delayed_history() {
+    for (const std::size_t capacity : {64, 256}) {
+        PseudoTerminal port;
+        Hi229Serial serial({port.device(), 115200, capacity});
+        Hi229Serial::Diagnostics d;
+        Hi229Pose pose;
+        std::vector<Clock::time_point> samples;
+        const auto start = Clock::now();
+        for (int i = 0; i < 300; ++i) {
+            std::this_thread::sleep_until(start + i * 1ms);
+            port.send(packet(1000.f + i));
+            check(serial.read_pose(pose, 500), "missing 1 kHz pose");
+            samples.emplace_back(std::chrono::nanoseconds(pose.synchronized_ns));
+        }
+        for (int delay : {63, 64, 125, 255, 256}) {
+            const auto query = samples[299 - delay];
+            const auto pair = serial.bracket_at(query, 50ms, &d);
+            const auto oldest = samples[300 - capacity];
+            check(pair.has_value() == (std::size_t(delay) < capacity), "wrong delayed match");
+            check(d.history_count == capacity && d.oldest_mapped_ns == oldest.time_since_epoch().count() &&
+                  d.oldest_age_ns == (query - oldest).count() &&
+                  d.history_span_ns == (samples.back() - oldest).count(), "history ring snapshot");
+        }
+        check(!serial.bracket_at(samples.back() + 50ms + 1ns, 50ms, &d) &&
+              d.history_count == capacity, "old feedback accepted");
+    }
+}
+
 void clock_segments() {
     PseudoTerminal port;
     Hi229Serial serial({port.device()});
@@ -213,6 +244,8 @@ void clock_segments() {
     const auto pair = serial.bracket_at(at(a) + 500us, 5ms, &d);
     check(pair && pair->before.timestamp == 0 && pair->after && pair->after->timestamp == 1 &&
           d.clock_reset_count == 1 && d.timestamp_regression_count == 1 &&
+          d.history_count == 2 && d.oldest_mapped_ns == a.synchronized_ns &&
+          d.history_span_ns == 1000000 && d.oldest_age_ns == 500000 &&
           d.latest && d.latest->timestamp == 1, "new segment not recovered");
     check(!serial.pose_at(at(a) - 1ns, 1s), "pre-reset sample reused");
 
@@ -289,6 +322,7 @@ int main() {
         captured_frame();
         framing();
         history();
+        delayed_history();
         clock_segments();
         synchronized_history();
         orientation();

@@ -47,8 +47,10 @@ void validate_pool_config(const TrackPoolConfig& cfg) {
     if (cfg.max_tracks == 0 || cfg.confirm_hits == 0 ||
         !std::isfinite(cfg.tentative_timeout_s) || cfg.tentative_timeout_s <= 0.0 ||
         !std::isfinite(cfg.coast_timeout_s) || cfg.coast_timeout_s <= 0.0 ||
+        !std::isfinite(cfg.outpost_coast_timeout_s) || cfg.outpost_coast_timeout_s <= 0.0 ||
         !std::isfinite(cfg.max_match_position_error_m) || cfg.max_match_position_error_m <= 0.0 ||
         !std::isfinite(cfg.spawn_cluster_distance_m) || cfg.spawn_cluster_distance_m <= 0.0 ||
+        !std::isfinite(cfg.same_plate_spawn_suppress_distance_m) || cfg.same_plate_spawn_suppress_distance_m < 0.0 ||
         !std::isfinite(cfg.duplicate_merge_distance_m) || cfg.duplicate_merge_distance_m < 0.0 ||
         cfg.duplicate_merge_frames == 0 ||
         !std::isfinite(cfg.confirmed_cost_bonus) || cfg.confirmed_cost_bonus < 0.0 ||
@@ -62,10 +64,12 @@ void validate_pool_config(const TrackPoolConfig& cfg) {
 TrackPool::TrackPool(TrackerConfig default_config,
                      std::optional<TrackerConfig> outpost_config,
                      AssociationConfig association_config,
-                     TrackPoolConfig pool_config)
+                     TrackPoolConfig pool_config,
+                     std::optional<AssociationConfig> outpost_association_config)
     : default_config_(std::move(default_config)),
       outpost_config_(std::move(outpost_config)),
       association_config_(association_config),
+      outpost_association_config_(outpost_association_config),
       config_(pool_config) {
     validate_pool_config(config_);
 }
@@ -76,12 +80,36 @@ void TrackPool::reset() {
 }
 
 double TrackPool::timeout_for(const ManagedTrack& track) const {
-    return track.lifecycle == TrackLifecycle::Tentative
-        ? config_.tentative_timeout_s
-        : config_.coast_timeout_s;
+    if (track.lifecycle == TrackLifecycle::Tentative) {
+        return config_.tentative_timeout_s;
+    }
+    if (track.dominant_class == ArmorClass::Outpost) {
+        return std::max(config_.coast_timeout_s, config_.outpost_coast_timeout_s);
+    }
+    return config_.coast_timeout_s;
 }
 
-bool TrackPool::stronger_track(const ManagedTrack& a, const ManagedTrack& b) {
+bool TrackPool::stronger_track(const ManagedTrack& a, const ManagedTrack& b,
+                               std::optional<std::uint64_t> primary_track_id) const {
+    // 仅对前哨站在锁主轨提供合并保护，防止其被同位刚晋升的新生竞品轨反向合并删除；
+    // 普通目标沿用原有通用排序。若主轨长期无命中且竞品已显著稳定领先，仍允许竞品接管。
+    if (primary_track_id) {
+        const auto protected_primary = [&](const ManagedTrack& t) {
+            return t.id == *primary_track_id && t.lifecycle != TrackLifecycle::Tentative &&
+                   (t.dominant_class == ArmorClass::Outpost || config_.protect_default_primary);
+        };
+        const bool a_prim = protected_primary(a);
+        const bool b_prim = protected_primary(b);
+        if (a_prim != b_prim) {
+            const auto& prim = a_prim ? a : b;
+            const auto& other = a_prim ? b : a;
+            const bool keep_primary = prim.matched_this_frame ||
+                prim.hit_frames >= other.hit_frames ||
+                prim.coast_s <= config_.tentative_timeout_s + kEps ||
+                other.hit_frames < config_.confirm_hits + 2;
+            if (keep_primary) return a_prim;
+        }
+    }
     const int la = lifecycle_rank(a.lifecycle);
     const int lb = lifecycle_rank(b.lifecycle);
     if (la != lb) return la > lb;
@@ -188,12 +216,18 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
     TrackPoolStep result;
     const double safe_dt = (std::isfinite(dt) && dt > 0.0) ? dt : 0.0;
 
-    // 1) 预裁剪：若本帧时间间隔本身已令某轨超过最大遮挡/失配窗口，先清理，避免新目标误接陈旧状态。
+    // 1) 超时轨通常直接删除。未锁相前哨站在换板漏检后，首个恢复帧可能刚好
+    // 跨过超时边界。仅对已脱离主锁的轨给这一次重关联机会，不能延长滑行。
+    std::size_t fresh_count = 0;
     {
-        std::vector<ManagedTrack> fresh;
+        std::vector<ManagedTrack> fresh, recovery;
         fresh.reserve(tracks_.size());
         for (auto& t : tracks_) {
-            if (t.coast_s + safe_dt > timeout_for(t) + kEps) {
+            const bool expired = t.coast_s + safe_dt > timeout_for(t) + kEps;
+            const bool can_recover = t.dominant_class == ArmorClass::Outpost &&
+                !t.tracker.phase_locked() && t.id != primary_track_id && t.missed_frames > 0 &&
+                safe_dt <= config_.tentative_timeout_s && camera_origin && !observations.empty();
+            if (expired && !can_recover) {
                 ++result.expired;
                 continue;
             }
@@ -201,8 +235,10 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
             t.initialized_this_frame = false;
             t.class_switched = false;
             t.last_matches.clear();
-            fresh.push_back(std::move(t));
+            (expired ? recovery : fresh).push_back(std::move(t));
         }
+        fresh_count = fresh.size();
+        for (auto& t : recovery) fresh.push_back(std::move(t));
         tracks_ = std::move(fresh);
     }
 
@@ -218,6 +254,10 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
             std::optional<std::size_t> best_track;
             double best_cost = std::numeric_limits<double>::infinity();
             for (std::size_t i = 0; i < tracks_.size(); ++i) {
+                // 只使用存活轨未认领、明确分类且有方向的当前观测。仍走全部几何门控、
+                // 联合关联和 EKF 更新，未真正命中则由步骤 3 的原超时检查删除。
+                if (i == fresh_count && (best_track || obs.armor_class != ArmorClass::Outpost ||
+                                         (!obs.rotation && !obs.yaw))) break;
                 const auto& track = tracks_[i];
                 const auto raw_cost = track.tracker.match_cost(
                     obs, *camera_origin, safe_dt, config_.max_match_position_error_m);
@@ -240,6 +280,7 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
                 }
             }
             if (best_track) {
+                ++result.assigned;
                 assigned_obs[*best_track].push_back(j);
                 obs_claimed[j] = true;
             }
@@ -297,6 +338,7 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
         }
 
         if (!track.last_matches.empty()) {
+            if (i >= fresh_count) ++result.recovered;
             track.matched_this_frame = true;
             ++track.hit_frames;
             ++track.consecutive_hits;
@@ -339,6 +381,39 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
 
     // 4) 未认领观测按排列无关全序聚类起新轨（Tentative）。
     if (camera_origin && !observations.empty()) {
+        // 在起轨（可能触发 tracks_ push_back 扩容或 erase 淘汰）前按值快照在锁主轨及已锁相保活前哨站轨的可见预测板心，
+        // 即使 DecisionEngine 因换板超过 0.20s 暂时进入 LOST 清空了 primary_track_id，也能抑制同位旁路重轨。
+        std::vector<cv::Vec3d> protected_outpost_visible_plates;
+        std::vector<std::pair<ArmorClass, cv::Vec3d>> protected_default_visible_plates;
+        const double outpost_min_view_cos = outpost_association_config_
+            ? outpost_association_config_->min_view_cosine
+            : association_config_.min_view_cosine;
+        if (config_.same_plate_spawn_suppress_distance_m > 0.0) {
+            for (const auto& t : tracks_) {
+                const bool is_primary = primary_track_id && t.id == *primary_track_id;
+                if (t.lifecycle == TrackLifecycle::Tentative || !t.tracker.initialized()) continue;
+                if (t.dominant_class == ArmorClass::Outpost &&
+                    (is_primary || t.tracker.phase_locked())) {
+                    for (const auto& plate : t.tracker.active_tracker().plates()) {
+                        const cv::Vec3d view = *camera_origin - plate.center;
+                        const double view_norm = cv::norm(view);
+                        if (!std::isfinite(view_norm) || view_norm <= 1e-6) continue;
+                        if (plate.outward_normal().dot(view) < outpost_min_view_cos * view_norm) continue;
+                        protected_outpost_visible_plates.push_back(plate.center);
+                    }
+                } else if (config_.protect_default_primary &&
+                           is_primary && t.dominant_class != ArmorClass::Outpost) {
+                    for (const auto& plate : t.tracker.active_tracker().plates()) {
+                        const cv::Vec3d view = *camera_origin - plate.center;
+                        const double view_norm = cv::norm(view);
+                        if (!std::isfinite(view_norm) || view_norm <= 1e-6) continue;
+                        if (plate.outward_normal().dot(view) < association_config_.min_view_cosine * view_norm) continue;
+                        protected_default_visible_plates.emplace_back(t.dominant_class, plate.center);
+                    }
+                }
+            }
+        }
+
         std::vector<std::size_t> unclaimed;
         unclaimed.reserve(observations.size());
         for (std::size_t j = 0; j < observations.size(); ++j) {
@@ -346,6 +421,28 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
             const auto& obs = observations[j];
             if (!is_valid_target_class(obs.armor_class)) continue;
             if (!obs.rotation.has_value() && !obs.yaw) continue;
+            // 逐观测前置过滤：抑制距受保护主轨可见预测板心 <= 门限的同位同类观测，
+            // 其余超门限候选照常参与聚类与起轨，避免同 0.70 m 簇内远候选被连带跳过。
+            if (obs.armor_class == ArmorClass::Outpost && !protected_outpost_visible_plates.empty()) {
+                const bool near_protected_plate = std::any_of(
+                    protected_outpost_visible_plates.begin(), protected_outpost_visible_plates.end(),
+                    [&](const cv::Vec3d& plate_center) {
+                        return cv::norm(obs.center - plate_center) <= config_.same_plate_spawn_suppress_distance_m;
+                    });
+                if (near_protected_plate) continue;
+            }
+            if (obs.armor_class != ArmorClass::Outpost && !protected_default_visible_plates.empty()) {
+                const bool near_protected_plate = std::any_of(
+                    protected_default_visible_plates.begin(), protected_default_visible_plates.end(),
+                    [&](const auto& entry) {
+                        const bool compatible = entry.first == ArmorClass::Unknown ||
+                                                obs.armor_class == ArmorClass::Unknown ||
+                                                entry.first == obs.armor_class;
+                        return compatible &&
+                               cv::norm(obs.center - entry.second) <= config_.same_plate_spawn_suppress_distance_m;
+                    });
+                if (near_protected_plate) continue;
+            }
             unclaimed.push_back(j);
         }
         std::sort(unclaimed.begin(), unclaimed.end(), [&](std::size_t a, std::size_t b) {
@@ -379,7 +476,8 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
             }
 
             ManagedTrack created{next_id_++,
-                                 TargetTracker(default_config_, outpost_config_, association_config_)};
+                                 TargetTracker(default_config_, outpost_config_,
+                                               association_config_, outpost_association_config_)};
             const auto init_step = created.tracker.step(cluster_obs, camera_origin, safe_dt);
             if (!init_step.initialized_this_frame || !created.tracker.initialized()) {
                 continue;
@@ -429,7 +527,7 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
                     active_pairs.insert(key);
                     const std::size_t count = ++overlap_counts_[key];
                     if (count >= config_.duplicate_merge_frames) {
-                        const bool i_stronger = stronger_track(tracks_[i], tracks_[j]);
+                        const bool i_stronger = stronger_track(tracks_[i], tracks_[j], primary_track_id);
                         prune_ids.insert(i_stronger ? tracks_[j].id : tracks_[i].id);
                     }
                 }

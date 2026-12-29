@@ -18,7 +18,15 @@ struct PnPConfig {
     double max_reprojection_error_px;
     double min_armor_area_px;
     bool yaw_only_enabled=false;
+    bool outpost_yaw_only_enabled=true;
     bool yaw_support_from_tracker=false;
+    bool vehicle_pitch_prior_enabled=false;
+    double vehicle_pitch_prior_sigma_rad=0.22;
+    double outpost_pitch_prior_sigma_rad=0.12;
+    double position_noise_floor_m=0.003;
+    double rotation_noise_floor_rad=0.01;
+    double outpost_position_noise_floor_m=0.010;
+    double outpost_rotation_noise_floor_rad=0.05;
 
     // 输出原始图像像素，统一应用 k1、k2、p1、p2、k3。光学系点使用默认外参。
     void project(cv::InputArray points, cv::OutputArray pixels,
@@ -31,6 +39,9 @@ struct YawConstraint {
     cv::Matx33d optical_from_level=cv::Matx33d::eye();
     double mount_pitch=15*CV_PI/180;
     double half_range=CV_PI/2;
+    bool prefer_pitch_branch=false;
+    bool refine_yaw=true;
+    double pitch_prior_sigma_rad=0.12;
 };
 struct YawFit {
     cv::Vec3d rvec;

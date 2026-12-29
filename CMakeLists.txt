@@ -98,8 +98,12 @@ add_library(imca_camera STATIC camera/capture_frame_reader.cpp)
 target_include_directories(imca_camera PUBLIC include ${OpenCV_INCLUDE_DIRS} PRIVATE "${MVSDK_INCLUDE_DIR}")
 target_link_libraries(imca_camera PUBLIC hi229_serial opencv_core PRIVATE "${MVSDK_LIBRARY}")
 
+add_executable(recording_replay src/recording_replay.cpp)
+target_link_libraries(recording_replay PRIVATE opencv_highgui opencv_imgcodecs)
+
 add_executable(imca_vision src/main.cpp)
 target_compile_definitions(imca_vision PRIVATE
+    IMCA_CAMERA_CONFIG_PATH="${PROJECT_SOURCE_DIR}/camera/mind_camera.cfg"
     IMCA_DEFAULT_CONFIG_PATH="${PROJECT_SOURCE_DIR}/yaml/imca_vision.yaml")
 target_link_libraries(imca_vision PRIVATE imca_vision_core imca_camera)
 
@@ -136,6 +140,9 @@ if(BUILD_TESTING)
     add_vision_test(armor_decode_test)
     add_vision_test(tradition_test "${vision_config}")
     add_vision_test(frame_recording_test)
+    find_package(OpenCV REQUIRED COMPONENTS videoio)
+    add_vision_test(video_recording_test "${vision_config}" "${PROJECT_SOURCE_DIR}/camera/mind_camera.cfg")
+    target_link_libraries(video_recording_test PRIVATE opencv_videoio)
     add_vision_test(light_detection_test "${vision_config}" "${PROJECT_SOURCE_DIR}/tests/fixtures/oblique_strips.png")
     set_target_properties(camera_projection_test PROPERTIES EXCLUDE_FROM_ALL FALSE)
     add_test(NAME camera_projection_test COMMAND camera_projection_test "${vision_config}")

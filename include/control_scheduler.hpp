@@ -15,9 +15,12 @@ struct ControlInput {
     CameraTransform camera;
     // Optional steady-clock capture times. Keep original UTC stamps for recording.
     std::uint64_t steady_frame_ns=0, steady_observation_ns=0;
+    ArmorClass target_class = ArmorClass::Unknown;
     std::uint64_t order_time() const { return steady_frame_ns ? steady_frame_ns : frame_ns; }
 };
 struct ControlReport {
+    std::uint64_t source_sequence=0, tick_steady_ns=0;
+    bool feedback_valid=false;
     std::optional<GimbalPlan> plan;
     GimbalState feedback;
     std::optional<GimbalMotion> motion;
@@ -47,7 +50,8 @@ class ControlScheduler {
 public:
     using Send=std::function<void(std::uint64_t,cv::Vec2d,double)>;
     using ReadFeedback=std::function<std::optional<CameraFrame>()>;
-    ControlScheduler(GimbalConfig config,Send send,ReadFeedback read_feedback = {});
+    using Observe=std::function<void(const ControlReport&)>;
+    ControlScheduler(GimbalConfig config,Send send,ReadFeedback read_feedback = {}, Observe observe = {});
     ~ControlScheduler();
     void publish(ControlInput input);
     void clear(const std::string& reason);
@@ -58,6 +62,7 @@ private:
     GimbalConfig config_;
     Send send_;
     ReadFeedback read_feedback_;
+    Observe observe_;
     mutable std::mutex mutex_;
     std::condition_variable_any wake_;
     std::optional<ControlInput> input_;

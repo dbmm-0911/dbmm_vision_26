@@ -23,6 +23,10 @@ void validate_decision_config(const DecisionConfig& cfg) {
         !std::isfinite(cfg.switch_cooldown_seconds) || cfg.switch_cooldown_seconds < 0.0 ||
         !std::isfinite(cfg.acquire_coast_limit_s) || cfg.acquire_coast_limit_s < 0.0 ||
         !std::isfinite(cfg.lock_coast_limit_s) || cfg.lock_coast_limit_s < 0.0 ||
+        (cfg.outpost_acquire_coast_limit_s &&
+         (!std::isfinite(*cfg.outpost_acquire_coast_limit_s) || *cfg.outpost_acquire_coast_limit_s < 0.0)) ||
+        (cfg.outpost_lock_coast_limit_s &&
+         (!std::isfinite(*cfg.outpost_lock_coast_limit_s) || *cfg.outpost_lock_coast_limit_s < 0.0)) ||
         !std::isfinite(cfg.occlusion_shield_s) || cfg.occlusion_shield_s < 0.0) {
         throw std::invalid_argument("Invalid DecisionConfig");
     }
@@ -191,10 +195,17 @@ DecisionOutput DecisionEngine::decide(const TrackPool& pool,
 
     // 5) 当前持有主锁（ACQUIRING / LOCKED / COASTING）：校验存活与遮挡时长上限。
     const TrackSummary* primary = find_summary(pool_step.tracks, *active_track_id_);
+    const bool is_outpost = primary && primary->armor_class == ArmorClass::Outpost;
+    const double acquire_limit = (is_outpost && config_.outpost_acquire_coast_limit_s)
+        ? *config_.outpost_acquire_coast_limit_s
+        : config_.acquire_coast_limit_s;
+    const double lock_limit = (is_outpost && config_.outpost_lock_coast_limit_s)
+        ? *config_.outpost_lock_coast_limit_s
+        : config_.lock_coast_limit_s;
     const double coast_limit = (state_ == DecisionState::Acquiring ||
                                 (primary && !primary->phase_locked && state_ == DecisionState::Coasting))
-        ? config_.acquire_coast_limit_s
-        : config_.lock_coast_limit_s;
+        ? acquire_limit
+        : lock_limit;
 
     if (!primary || primary->coast_s > coast_limit + kEps) {
         state_ = DecisionState::Lost;

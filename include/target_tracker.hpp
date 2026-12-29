@@ -29,7 +29,8 @@ class TargetTracker {
 public:
     TargetTracker(TrackerConfig default_config,
                   std::optional<TrackerConfig> outpost_config,
-                  AssociationConfig association_config);
+                  AssociationConfig association_config,
+                  std::optional<AssociationConfig> outpost_association_config = std::nullopt);
 
     void reset();
 
@@ -76,6 +77,7 @@ private:
 
     bool uses_outpost_profile(ArmorClass cls) const;
     const TrackerConfig& profile_for(ArmorClass cls) const;
+    const PlateAssociation& association_for(ArmorClass cls) const;
     std::size_t best_hypothesis_index() const;
     void prune_hypotheses(bool any_matched);
     TargetTrackerStep initialize_from(const std::vector<PlateMeasurement>& observations,
@@ -87,6 +89,7 @@ private:
     TrackerConfig default_config_;
     std::optional<TrackerConfig> outpost_config_;
     PlateAssociation association_;
+    PlateAssociation outpost_association_;
     RobotTracker idle_tracker_;
 
     ArmorClass locked_class_ = ArmorClass::Unknown;
@@ -97,6 +100,7 @@ private:
     double pending_elapsed_s_ = 0.0;
     double pending_path_m_ = 0.0;
     double time_since_match_s_ = 0.0;
+    std::optional<std::size_t> preferred_initial_slot_;
     std::vector<Hypothesis> hypotheses_;
 };
 

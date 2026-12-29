@@ -33,6 +33,10 @@ int main() {
         frame.timestamp_regression_count=2;
         frame.latest_imu_device_ms=5.5f;
         frame.latest_imu_received_ns=9007199254740993ULL;
+        frame.imu_history_count=256;
+        frame.imu_oldest_mapped_ns=9007199254740993ULL;
+        frame.imu_oldest_age_ns=-123456;
+        frame.imu_history_span_ns=255000000;
         frame.latest_imu_mapped_ns=9007199254740991ULL;
         frame.width=8;frame.height=6;frame.bgr=cv::Mat(6,8,CV_8UC3,cv::Scalar(7,11,19));
         ekf::ProcessingRecord record;record.tracking_status="uninitialized";
@@ -50,6 +54,10 @@ int main() {
         check(double(fs["latest_imu_device_ms"])==5.5 &&
               fs["latest_imu_received_ns"].string()=="9007199254740993" &&
               fs["latest_imu_mapped_ns"].string()=="9007199254740991");
+        check(int(fs["imu_history_count"])==256 &&
+              fs["imu_oldest_mapped_ns"].string()=="9007199254740993" &&
+              fs["imu_oldest_age_ns"].string()=="-123456" &&
+              fs["imu_history_span_ns"].string()=="255000000");
         check(fs["timestamp_ns"].string()=="1797328800123456789");
         check(fs["raw_detections"].size()==1 && int(fs["pnp"][0]["accepted"])==0);
         check(fs["gimbal"]["aim"].size()==1);

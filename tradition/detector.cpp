@@ -33,11 +33,13 @@ inline bool isWhiteCorePixel(int vmax, int delta) {
 }
 
 void buildFastMasks(const cv::Mat& bgr, Color color, int vMin,
-                    cv::Mat& colorMask, cv::Mat& rawFg, cv::Mat* coarseFg = nullptr) {
+                    cv::Mat& colorMask, cv::Mat& rawFg, cv::Mat& whiteMask,
+                    cv::Mat* coarseFg = nullptr) {
     const int rows = bgr.rows;
     const int cols = bgr.cols;
     colorMask.create(rows, cols, CV_8UC1);
     rawFg.create(rows, cols, CV_8UC1);
+    whiteMask.create(rows, cols, CV_8UC1);
     if (coarseFg) {
         coarseFg->create((rows + 1) / 2, (cols + 1) / 2, CV_8UC1);
         coarseFg->setTo(0);
@@ -47,6 +49,7 @@ void buildFastMasks(const cv::Mat& bgr, Color color, int vMin,
         const auto* src = bgr.ptr<uchar>(y);
         auto* cm = colorMask.ptr<uchar>(y);
         auto* fg = rawFg.ptr<uchar>(y);
+        auto* wm = whiteMask.ptr<uchar>(y);
         uchar* cf = coarseFg ? coarseFg->ptr<uchar>(y >> 1) : nullptr;
         for (int x = 0; x < cols; ++x) {
             const int b = src[0], g = src[1], r = src[2];
@@ -55,6 +58,7 @@ void buildFastMasks(const cv::Mat& bgr, Color color, int vMin,
             if (vmax < thresh) {
                 cm[x] = 0;
                 fg[x] = 0;
+                wm[x] = 0;
                 continue;
             }
             const int vmin = std::min(b, std::min(g, r));
@@ -62,6 +66,7 @@ void buildFastMasks(const cv::Mat& bgr, Color color, int vMin,
             const bool is_color = (vmax >= vMin) && isTargetColorPixel(b, g, r, vmax, delta, color);
             const bool is_white = isWhiteCorePixel(vmax, delta);
             cm[x] = is_color ? 255 : 0;
+            wm[x] = is_white ? 255 : 0;
             if (is_color || is_white) {
                 fg[x] = 255;
                 if (cf) cf[x >> 1] = 255;
@@ -117,10 +122,10 @@ bool refineBarFromRaw(const cv::Mat& rawFg, const cv::Rect& roi,
 std::vector<Light> extractSingleColor(const cv::Mat& frame, Color color, const Config& cfg,
                                       cv::Mat& mask, bool side = false, cv::Mat* rawColor = nullptr,
                                       bool needFullMask = true) {
-    cv::Mat colorMask, rawFg, coarseFg;
+    cv::Mat colorMask, rawFg, whiteMask, coarseFg;
     const int vMin = side ? cfg.side_min_value : cfg.min_value;
     const bool useCoarse = !side && !needFullMask && frame.cols >= 800 && frame.rows >= 600;
-    buildFastMasks(frame, color, vMin, colorMask, rawFg, useCoarse ? &coarseFg : nullptr);
+    buildFastMasks(frame, color, vMin, colorMask, rawFg, whiteMask, useCoarse ? &coarseFg : nullptr);
     if (rawColor) *rawColor = colorMask;
 
     const float scale = useCoarse ? 2.0f : 1.0f;
@@ -148,11 +153,12 @@ std::vector<Light> extractSingleColor(const cv::Mat& frame, Color color, const C
         float length = std::max(box.size.width, box.size.height) * scale;
         float width = std::min(box.size.width, box.size.height) * scale;
         if (length < cfg.min_length * (useCoarse ? 0.80f : 1.0f) || width < 0.5f ||
-            length / width < (useCoarse ? 1.15f : 1.42f) || length / width > 45 ||
+            length / width < 0.90f || length / width > 45 ||
             cv::contourArea(contour) * (scale * scale) < 0.35f * length * width) continue;
         float tilt = box.angle - (box.size.width > box.size.height ? 90.f : 0.f);
         tilt = std::remainder(tilt, 180.f);
-        if (std::abs(tilt) > 30) continue;
+        const bool bloomedBox = (length / width < (useCoarse ? 1.15f : 1.42f));
+        if (!bloomedBox && std::abs(tilt) > 30) continue;
 
         cv::Rect rect = cv::boundingRect(contour);
         if (useCoarse) {
@@ -167,11 +173,29 @@ std::vector<Light> extractSingleColor(const cv::Mat& frame, Color color, const C
         cv::Point2f top = center - half, bottom = center + half;
 
         // Refine endpoints from original full-resolution un-dilated pixels.
+        // If a bright LED bloomed horizontally into a wide halo, fall back to
+        // its saturated white core (still gated by surrounding colorMask below).
         cv::Point2f pcaCenter, pcaTop, pcaBottom;
         float pcaLen = 0.f, pcaWidth = 0.f, pcaTilt = 0.f;
-        const bool pcaOk = refineBarFromRaw(rawFg, rect, pcaCenter, pcaTop, pcaBottom,
-                                            pcaLen, pcaWidth, pcaTilt);
-        if (useCoarse) {
+        bool pcaOk = refineBarFromRaw(rawFg, rect, pcaCenter, pcaTop, pcaBottom,
+                                      pcaLen, pcaWidth, pcaTilt);
+        const bool rawBloomed = !pcaOk || pcaWidth < 0.5f || (pcaLen / pcaWidth < 2.2f);
+        if (rawBloomed) {
+            cv::Point2f cCenter, cTop, cBottom;
+            float cLen = 0.f, cWidth = 0.f, cTilt = 0.f;
+            if (refineBarFromRaw(whiteMask, rect, cCenter, cTop, cBottom, cLen, cWidth, cTilt) &&
+                cLen >= cfg.min_length * 0.85f && cWidth >= 0.5f &&
+                cLen / cWidth >= 1.6f && cLen / cWidth <= 45.f && std::abs(cTilt) <= 30.f) {
+                pcaOk = true;
+                pcaCenter = cCenter;
+                pcaTop = cTop;
+                pcaBottom = cBottom;
+                pcaLen = cLen;
+                pcaWidth = cWidth;
+                pcaTilt = cTilt;
+            }
+        }
+        if (useCoarse || bloomedBox) {
             if (!pcaOk || pcaLen < cfg.min_length || pcaWidth < 0.5f ||
                 pcaLen / pcaWidth < 1.42f || pcaLen / pcaWidth > 45 || std::abs(pcaTilt) > 30.f) {
                 continue;

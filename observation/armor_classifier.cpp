@@ -46,6 +46,7 @@ void validate_config(const ArmorClassifierConfig& config) {
     if (config.input_size.width <= 0 || config.input_size.height <= 0 ||
         config.warp_size.width <= 0 || config.warp_size.height <= 0 ||
         !std::isfinite(config.pixel_scale) || config.pixel_scale <= 0.0 ||
+        !std::isfinite(config.roi_gamma) || config.roi_gamma <= 0.0 ||
         !std::isfinite(config.mean) ||
         !std::isfinite(config.std_dev) || config.std_dev <= 0.0 ||
         !std::isfinite(config.light_bar_height_ratio) || config.light_bar_height_ratio < 1.0F ||
@@ -146,6 +147,14 @@ cv::Mat ArmorClassifier::extract_roi(const cv::Mat& bgr, const std::array<cv::Po
             } else {
                 cv::threshold(processed, processed, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
             }
+        } else if (std::abs(config.roi_gamma - 1.0) > 1e-6) {
+            cv::Mat lut(1, 256, CV_8UC1);
+            auto* row = lut.ptr<uchar>(0);
+            for (int i = 0; i < 256; ++i) {
+                row[i] = cv::saturate_cast<uchar>(
+                    std::lround(255.0 * std::pow(static_cast<double>(i) / 255.0, config.roi_gamma)));
+            }
+            cv::LUT(processed, lut, processed);
         }
     } else {
         processed = cropped;

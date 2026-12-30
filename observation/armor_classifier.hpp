@@ -21,6 +21,7 @@ struct ArmorClassifierConfig {
     bool grayscale = true;                 // 1: 灰度输入；0: 三通道输入
     bool swap_rb = false;                  // 三通道输入时是否 BGR -> RGB
     bool binarize = false;                 // 灰度 ROI 是否做 Otsu 二值化（LeNet5-focus 使用原灰度）
+    double roi_gamma = 1.0;                // 灰度 ROI 伽马校正（<1.0 提亮暗部白色图案，1.0 关闭）
     int min_roi_max_intensity = 30;        // 二值化前最大亮度下限，防止纯黑噪点被 Otsu 放大
     int min_roi_dynamic_range = 20;        // 二值化前最小灰度动态范围
     double pixel_scale = 1.0 / 255.0;      // 像素缩放系数

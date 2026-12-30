@@ -15,7 +15,7 @@ camera_input:
 detector:
   backend: "tradition"  # tradition 传统红/蓝灯条识别（遵循 light_bar.target_color），cuda 使用 TensorRT RTX，openvino 使用 CPU。
   tradition_min_length_px: 20.0  # 传统后端最小灯条像素长度；远距离前哨站（>4.3m）可适当下调至 12–15。
-  tradition_min_value: 150  # 传统后端主提取 HSV-V 下限（配合 2 ms 低曝光适当下调）。
+  tradition_min_value: 190  # 传统后端主提取亮度下限（适配 4 ms 曝光+192 增益，抑制强蓝光晕膨胀）。
   tradition_side_min_value: 75  # 传统后端侧视弱灯条局部重检 HSV-V 下限。
   cuda_engine_path: "../models/armor_yolo11n_pose_960_fp16_rtx.engine"  # 精度由 engine 决定。
   model_path: "../models/armor_yolo11n_pose_960_fp16.onnx"  # OpenVINO 的 ONNX 或 IR XML 文件。
@@ -59,6 +59,7 @@ classifier:
   grayscale: 1  # 1: 灰度单通道输入；0: 三通道 BGR/RGB 输入。
   swap_rb: 0  # 三通道输入时是否交换 R/B 通道。
   binarize: 0  # LeNet5-focus 使用原始灰度归一化，不做 Otsu 二值化。
+  roi_gamma: 0.50  # 暗部伽马提亮（28x28 LUT <2 us，显著提升低曝光/暗光下白色图案分类通过率；1.0 为关闭）。
   pixel_scale: 0.00392156862745098  # 1/255。
   mean: 0.0  # 缩放后减去的均值。
   std_dev: 1.0  # 缩放并减均值后除以的标准差。
@@ -177,9 +178,9 @@ gimbal:
   yaw_limits_deg: [-90.0, 90.0]
   pitch_limits_deg: [-40.0, 40.0]
   position_deadband_deg: [0.09, 0.09]
-  angle_weight: 120.0
-  rate_weight: 1.0
-  acceleration_weight: 0.002
+  angle_weight: 200.0
+  rate_weight: 0.4
+  acceleration_weight: 0.0015
   max_iterations: 600
   tolerance: 1.0e-5
   min_target_distance_m: 0.2
@@ -202,10 +203,10 @@ gimbal:
     min_view_cosine: 0.15
     switch_penalty_m: 0.08
   actuator:
-    enabled: 1  # 启用基于实机无重滤波阶跃辨识的 ActuatorMpc（显式传播 32 ms 死区延迟，消除 16 Hz 振铃）。
-    angle_gain_per_second: [30.0, 30.0]  # 取消电控重滤波后云台本体闭环带宽显著提高（峰值速度 >370°/s）。
+    enabled: 1  # 启用基于实机阶跃辨识的 ActuatorMpc（显式传播 32 ms 死区延迟，紧贴轨迹且 0 过冲/0 振铃）。
+    angle_gain_per_second: [35.0, 22.0]  # 区分实测 Yaw(偏硬) 与 Pitch(偏软) 闭环增益，消除 Pitch 指令停滞偏差。
     rate_time_constant_seconds: [0.015, 0.015]  # 速度环时间常数 (s)。
-    input_delay_seconds: 0.032  # 实测静止起步死区延迟精确为 32 ms（0.792→0.824s、0.495→0.527s 两次一致）。
+    input_delay_seconds: 0.032  # 实测静止起步死区延迟精确为 32 ms。
 
 display:
   show_gimbal_mpc: 1  # 预览模式默认计算并叠加云台 MPC 轨迹，不发送指令。

@@ -335,6 +335,7 @@ AppConfig load_config(const std::filesystem::path& path) {
         if (!cls["grayscale"].empty()) c.grayscale = integer(cls, "grayscale", 0, 1) != 0;
         if (!cls["swap_rb"].empty()) c.swap_rb = integer(cls, "swap_rb", 0, 1) != 0;
         if (!cls["binarize"].empty()) c.binarize = integer(cls, "binarize", 0, 1) != 0;
+        if (!cls["roi_gamma"].empty()) c.roi_gamma = scalar(cls, "roi_gamma", kPositive);
         if (!cls["pixel_scale"].empty()) c.pixel_scale = scalar(cls, "pixel_scale", kPositive);
         if (!cls["mean"].empty()) c.mean = scalar(cls, "mean");
         if (!cls["std_dev"].empty()) c.std_dev = scalar(cls, "std_dev", kPositive);

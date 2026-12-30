@@ -2,6 +2,15 @@
 
 实机视觉云台项目。迈德威视相机采集 BGR 图像，程序按采集时间对齐串口姿态，完成装甲板检测与分类、PnP 解算、目标关联和跟踪，再由 MPC 生成云台角度指令。
 
+## 模块与数据流
+
+- `imca_camera` 与 `hi229_serial` 负责采集和串口。每条流独立持有 `CaptureClock` 和 `CameraCoordinates`，后者位于 `imca_frames`，以首个有效同步帧的轴心为参考原点。帧间隔、姿态对齐与录像索引用单调时钟，UTC 时间戳用于记录和展示。
+- `imca_detection` 封装检测、解码、精修和分类，推理后端依赖仅在此目标中声明。流水线与同步模式二选一，每帧只做一次检测。`imca_observation` 读取上一帧的只读先验，通过同一条精修、分类和 PnP 路径输出各类目标共享的观测。
+- `imca_tracking_math` 提供通用 EKF 和板关联。`imca_outpost` 负责专项模型与关联参数、倾角及噪声约束、错高相位裁决和保活策略。等高模型复用单假设更新，错高模型在锁相前仅输出当前板的控制视图。缺少专项模型时沿用默认跟踪参数，前哨站 PnP 不借用车辆安装角。
+- `imca_tracking` 中的 `TargetTracker` 管理类别纠错，`TrackPool` 统一分配观测、维护轨号和去重，`DecisionEngine` 统一仲裁主目标。前哨站跨超时边界恢复只能使用存活轨未认领的合格观测，轨池保活不会延长决策或控制时限。
+- `imca_observation` 使用 `ObservationPipelineConfig` 和轻量的 `PriorTrackerEntry` 先验。`imca_vision_core` 保留原有链接入口，在 `src/observation_adapter.cpp` 中将 `AppConfig` 转为前端所需参数。前哨站与 PnP 求解器通过 `pnp_constraints.hpp` 共享约束数据。
+- `imca_recording` 位于 `imca_observation`、`imca_tracking` 和 `imca_control` 之上，保存它们产生的帧、观测、轨迹和控制快照。独立的 `recording_replay` 只读取录像索引和 MJPEG，不链接采集、跟踪或控制模块。文件约定见 [录像说明](RECORDING.md)。
+
 ## 快速上手
 
 在项目根目录执行命令。构建需要 CMake 3.18+、支持 C++20 的编译器、OpenCV（core、imgproc、imgcodecs、highgui、dnn、calib3d）、Eigen 3.4+、pkg-config、PangoCairo、线程库和 MindVision SDK。将 `MVSDK_ROOT` 换成包含 `include/CameraApi.h` 和对应架构库的 SDK 根目录。即使只构建离线工具，根项目配置时也会查找 SDK。

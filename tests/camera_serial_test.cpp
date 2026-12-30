@@ -1,4 +1,6 @@
 #include "control_scheduler.hpp"
+#include "app_config.hpp"
+#include "observation_frame.hpp"
 #include "camera_frame_reader.hpp"
 #include "pose_alignment.hpp"
 

@@ -1,5 +1,6 @@
 // 模块：PnP 位姿估计。图像角点与灯条检测端点的物理坐标一一对应。
 #include "pnp_solver.hpp"
+#include "outpost/observation.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -228,11 +229,9 @@ std::optional<ArmorObservation> PnPSolver::solve(const ArmorDetection& detection
     cv::Matx<double,6,6> full;
     for(int r=0;r<6;++r)for(int c=0;c<6;++c)full(r,c)=.5*(covariance.at<double>(r,c)+covariance.at<double>(c,r));
     // 按目标类别分别施加可配置的观测噪声下限，解耦普通四板车与前哨站。
-    const bool is_outpost = detection.armor_class == ArmorClass::Outpost;
-    const double pos_sigma = is_outpost ? config_.outpost_position_noise_floor_m
-                                        : config_.position_noise_floor_m;
-    const double rot_sigma = is_outpost ? config_.outpost_rotation_noise_floor_rad
-                                        : config_.rotation_noise_floor_rad;
+    const auto [pos_sigma, rot_sigma] = outpost::noise_floors(
+        detection.armor_class, {config_.position_noise_floor_m, config_.rotation_noise_floor_rad},
+        {config_.outpost_position_noise_floor_m, config_.outpost_rotation_noise_floor_rad});
     const double pos_floor = pos_sigma * pos_sigma;
     const double rot_floor = rot_sigma * rot_sigma;
     for(int i=0;i<6;++i)full(i,i)+=i<3?pos_floor:rot_floor;

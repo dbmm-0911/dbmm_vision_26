@@ -29,40 +29,74 @@ option(BUILD_TESTING "Build offline regression tests" OFF)
 include(CTest)
 add_subdirectory(io)
 
-add_library(imca_vision_core STATIC
-    src/app_config.cpp
-    src/frame_recording.cpp
-    src/control_scheduler.cpp
+add_library(imca_frames STATIC src/camera_transform.cpp)
+target_include_directories(imca_frames PUBLIC include)
+target_link_libraries(imca_frames PUBLIC opencv_core Threads::Threads)
+
+add_library(imca_tracking_math STATIC src/plate_association.cpp src/robot_tracker.cpp)
+target_include_directories(imca_tracking_math PUBLIC include)
+target_link_libraries(imca_tracking_math PUBLIC Eigen3::Eigen opencv_calib3d)
+
+add_library(imca_detection STATIC
     observation/armor_pose_detector.cpp
     observation/armor_classifier.cpp
     tradition/detector.cpp
     observation/armor_pose_decode.cpp
     observation/light_bar_refinement.cpp
-    observation/light_bar_detection.cpp
+    observation/light_bar_detection.cpp)
+target_include_directories(imca_detection PUBLIC include observation)
+target_link_libraries(imca_detection PUBLIC opencv_dnn opencv_imgproc)
+
+add_library(imca_outpost STATIC
+    outpost/phase_tracker.cpp
+    outpost/lifecycle.cpp
+    outpost/observation.cpp)
+target_include_directories(imca_outpost PUBLIC include)
+target_link_libraries(imca_outpost PUBLIC imca_tracking_math)
+
+add_library(imca_observation STATIC
     observation/pnp_solver.cpp
     observation/observation_frame.cpp
-    observation/observation_pipeline.cpp
-    src/plate_association.cpp
-    src/robot_tracker.cpp
+    observation/observation_pipeline.cpp)
+target_include_directories(imca_observation PUBLIC include observation)
+target_link_libraries(imca_observation PUBLIC imca_frames imca_detection imca_outpost opencv_calib3d)
+
+add_library(imca_tracking STATIC
     src/target_tracker.cpp
     src/track_pool.cpp
-    src/decision_engine.cpp
-    src/model_view.cpp
+    src/decision_engine.cpp)
+target_include_directories(imca_tracking PUBLIC include)
+target_link_libraries(imca_tracking PUBLIC imca_outpost)
+
+add_library(imca_control STATIC
+    src/control_scheduler.cpp
     src/xyz_mpc.cpp
-    src/xyz_preview.cpp
     src/gimbal_mpc.cpp
-    src/gimbal_view.cpp
     src/aim_reference.cpp
     src/actuator_mpc.cpp)
-target_include_directories(imca_vision_core PUBLIC include observation ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(imca_vision_core PUBLIC ${OpenCV_LIBS} Eigen3::Eigen
-    PkgConfig::PANGOCAIRO Threads::Threads)
+target_include_directories(imca_control PUBLIC include)
+target_link_libraries(imca_control PUBLIC imca_frames imca_tracking_math)
+
+# Recording consumes snapshots from all three layers. None of them depends on recording.
+add_library(imca_recording STATIC src/frame_recording.cpp)
+target_include_directories(imca_recording PUBLIC include observation)
+target_link_libraries(imca_recording PUBLIC imca_observation imca_tracking imca_control opencv_imgcodecs)
+
+add_library(imca_vision_core STATIC
+    src/app_config.cpp
+    src/observation_adapter.cpp
+    src/model_view.cpp
+    src/xyz_preview.cpp
+    src/gimbal_view.cpp)
+target_include_directories(imca_vision_core PUBLIC include observation)
+target_link_libraries(imca_vision_core PUBLIC imca_observation imca_tracking imca_control imca_recording opencv_highgui
+    PRIVATE PkgConfig::PANGOCAIRO)
 
 option(IMCA_WITH_OPENVINO "Enable OpenVINO CPU inference" OFF)
 if(IMCA_WITH_OPENVINO)
     find_package(OpenVINO REQUIRED COMPONENTS Runtime)
-    target_compile_definitions(imca_vision_core PRIVATE IMCA_WITH_OPENVINO)
-    target_link_libraries(imca_vision_core PRIVATE openvino::runtime)
+    target_compile_definitions(imca_detection PRIVATE IMCA_WITH_OPENVINO)
+    target_link_libraries(imca_detection PRIVATE openvino::runtime)
     add_executable(openvino_inference_test EXCLUDE_FROM_ALL tests/inference_test.cpp)
     target_compile_definitions(openvino_inference_test PRIVATE TEST_OPENVINO)
     target_link_libraries(openvino_inference_test PRIVATE imca_vision_core)
@@ -85,9 +119,9 @@ if(IMCA_WITH_TENSORRT_RTX)
         message(FATAL_ERROR "Set TENSORRT_RTX_ROOT to the TensorRT RTX SDK directory")
     endif()
     find_package(CUDAToolkit REQUIRED)
-    target_compile_definitions(imca_vision_core PRIVATE IMCA_WITH_TENSORRT_RTX)
-    target_include_directories(imca_vision_core SYSTEM PRIVATE "${TENSORRT_RTX_INCLUDE_DIR}")
-    target_link_libraries(imca_vision_core PRIVATE CUDA::cudart "${TENSORRT_RTX_LIBRARY}")
+    target_compile_definitions(imca_detection PRIVATE IMCA_WITH_TENSORRT_RTX)
+    target_include_directories(imca_detection SYSTEM PRIVATE "${TENSORRT_RTX_INCLUDE_DIR}")
+    target_link_libraries(imca_detection PRIVATE CUDA::cudart "${TENSORRT_RTX_LIBRARY}")
     message(STATUS "TensorRT RTX: ${TENSORRT_RTX_LIBRARY}, CUDA ${CUDAToolkit_VERSION}")
     add_executable(tensorrt_inference_test EXCLUDE_FROM_ALL tests/inference_test.cpp)
     target_link_libraries(tensorrt_inference_test PRIVATE imca_vision_core)
@@ -96,9 +130,10 @@ endif()
 
 add_library(imca_camera STATIC camera/capture_frame_reader.cpp)
 target_include_directories(imca_camera PUBLIC include ${OpenCV_INCLUDE_DIRS} PRIVATE "${MVSDK_INCLUDE_DIR}")
-target_link_libraries(imca_camera PUBLIC hi229_serial opencv_core PRIVATE "${MVSDK_LIBRARY}")
+target_link_libraries(imca_camera PUBLIC hi229_serial imca_frames PRIVATE "${MVSDK_LIBRARY}")
 
 add_executable(recording_replay src/recording_replay.cpp)
+target_include_directories(recording_replay PRIVATE include)
 target_link_libraries(recording_replay PRIVATE opencv_highgui opencv_imgcodecs)
 
 add_executable(imca_vision src/main.cpp)
@@ -121,10 +156,14 @@ target_link_libraries(camera_projection_test PRIVATE imca_vision_core)
 
 if(BUILD_TESTING)
     set(vision_config "${PROJECT_SOURCE_DIR}/yaml/imca_vision.yaml")
-    function(add_vision_test name)
+    function(add_module_test name module)
         add_executable(${name} tests/${name}.cpp)
-        target_link_libraries(${name} PRIVATE imca_vision_core)
+        target_link_libraries(${name} PRIVATE ${module})
         add_test(NAME ${name} COMMAND ${name} ${ARGN})
+    endfunction()
+
+    function(add_vision_test name)
+        add_module_test(${name} imca_vision_core ${ARGN})
     endfunction()
 
     add_vision_test(aim_actuator_test "${vision_config}")
@@ -137,16 +176,19 @@ if(BUILD_TESTING)
     add_vision_test(gimbal_mpc_test)
     add_vision_test(aim_reference_test "${vision_config}")
     add_vision_test(control_scheduler_test "${vision_config}")
-    add_vision_test(armor_decode_test)
+    add_module_test(outpost_phase_test imca_outpost)
+    add_module_test(outpost_policy_test imca_outpost)
+    add_module_test(camera_coordinates_test imca_frames)
+    add_module_test(armor_decode_test imca_detection)
     add_vision_test(tradition_test "${vision_config}")
-    add_vision_test(frame_recording_test)
+    add_module_test(frame_recording_test imca_recording)
     find_package(OpenCV REQUIRED COMPONENTS videoio)
     add_vision_test(video_recording_test "${vision_config}" "${PROJECT_SOURCE_DIR}/camera/mind_camera.cfg")
     target_link_libraries(video_recording_test PRIVATE opencv_videoio)
     add_vision_test(light_detection_test "${vision_config}" "${PROJECT_SOURCE_DIR}/tests/fixtures/oblique_strips.png")
     set_target_properties(camera_projection_test PROPERTIES EXCLUDE_FROM_ALL FALSE)
     add_test(NAME camera_projection_test COMMAND camera_projection_test "${vision_config}")
-    add_vision_test(pnp_yaw_test)
+    add_module_test(pnp_yaw_test imca_observation)
     add_vision_test(observation_pipeline_test "${vision_config}")
     add_vision_test(tracking_handover_test "${vision_config}")
     add_vision_test(armor_classifier_test "${vision_config}")

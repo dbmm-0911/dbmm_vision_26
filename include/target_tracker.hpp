@@ -1,7 +1,7 @@
 #pragma once
 
 #include "armor_class.hpp"
-#include "plate_association.hpp"
+#include "outpost/phase_tracker.hpp"
 #include "robot_tracker.hpp"
 
 #include <cstddef>
@@ -34,11 +34,11 @@ public:
 
     void reset();
 
-    bool initialized() const { return !hypotheses_.empty(); }
-    bool phase_locked() const { return hypotheses_.size() == 1; }
-    std::size_t hypothesis_count() const { return hypotheses_.size(); }
+    bool initialized() const { return !phases_.empty(); }
+    bool phase_locked() const { return phases_.size() == 1; }
+    std::size_t hypothesis_count() const { return phases_.size(); }
     ArmorClass locked_class() const { return locked_class_; }
-    bool is_outpost() const { return locked_class_ == ArmorClass::Outpost && outpost_config_.has_value(); }
+    bool is_outpost() const { return outpost_.applies(locked_class_); }
 
     /// 返回当前最优活动跟踪器（未初始化时返回一个未初始化的占位实例）。
     const RobotTracker& active_tracker() const;
@@ -62,24 +62,8 @@ public:
     static bool has_asymmetric_heights(const TrackerConfig& config);
 
 private:
-    struct Hypothesis {
-        RobotTracker tracker;
-        std::size_t initial_slot = 0;
-        std::size_t last_slot = 0;
-        std::size_t matched_frames = 0;
-        std::size_t matched_observations = 0;
-        std::size_t unmatched_while_other_matched = 0;
-        std::uint32_t seen_slots_mask = 0;
-        double avg_nis_sum = 0.0;
-        bool matched_last_frame = false;
-        std::vector<PlateMatch> last_matches;
-    };
-
-    bool uses_outpost_profile(ArmorClass cls) const;
     const TrackerConfig& profile_for(ArmorClass cls) const;
     const PlateAssociation& association_for(ArmorClass cls) const;
-    std::size_t best_hypothesis_index() const;
-    void prune_hypotheses(bool any_matched);
     TargetTrackerStep initialize_from(const std::vector<PlateMeasurement>& observations,
                                       std::span<const std::size_t> allowed_indices,
                                       std::size_t seed_orig_index,
@@ -87,9 +71,8 @@ private:
                                       ArmorClass target_class);
 
     TrackerConfig default_config_;
-    std::optional<TrackerConfig> outpost_config_;
     PlateAssociation association_;
-    PlateAssociation outpost_association_;
+    outpost::Profile outpost_;
     RobotTracker idle_tracker_;
 
     ArmorClass locked_class_ = ArmorClass::Unknown;
@@ -100,8 +83,7 @@ private:
     double pending_elapsed_s_ = 0.0;
     double pending_path_m_ = 0.0;
     double time_since_match_s_ = 0.0;
-    std::optional<std::size_t> preferred_initial_slot_;
-    std::vector<Hypothesis> hypotheses_;
+    outpost::PhaseTracker phases_;
 };
 
 }  // namespace ekf

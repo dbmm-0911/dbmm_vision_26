@@ -1,5 +1,8 @@
 #include "thread_runtime.hpp"
+#include "app_config.hpp"
 #include "frame_recording.hpp"
+#include "frame_time.hpp"
+#include "recording_format.hpp"
 #include <charconv>
 #include <iostream>
 #include <algorithm>
@@ -15,7 +18,7 @@ namespace {
 constexpr int json_flags=cv::FileStorage::WRITE|cv::FileStorage::MEMORY|cv::FileStorage::FORMAT_JSON;
 
 std::uint64_t capture_ns(const CameraFrame& frame) {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(frame.captured_at.time_since_epoch()).count();
+    return imca::steady_nanoseconds(frame.captured_at);
 }
 
 // OpenCV writes non-standard .Inf/.Nan tokens. Only replace unquoted numbers.
@@ -113,9 +116,9 @@ FrameRecorder::FrameRecorder(const std::filesystem::path& root,const std::filesy
     checked_file(directory_/"config-source.txt",std::filesystem::absolute(config).string());
     if (video_mode_ && images_) {
         video_.exceptions(std::ios::badbit|std::ios::failbit);
-        video_.open(directory_/"raw.mjpg",std::ios::binary);
+        video_.open(directory_/imca::recording::video_file,std::ios::binary);
     }
-    index_.open(directory_/"frames.jsonl");
+    index_.open(directory_/imca::recording::index_file);
     if (!index_) throw std::runtime_error("Cannot create recording index");
 }
 
@@ -154,11 +157,9 @@ void FrameRecorder::write(const CameraFrame& frame,const ProcessingRecord& r) {
         << "pose_valid" << int(frame.gimbal_pose.has_value()) << "dt_s" << r.dt_s
         << "capture_to_tracking_ms" << r.capture_to_tracking_ms << "inference_ms" << r.inference_ms
         << "classification_ms" << r.classification_ms << "pose_ms" << r.pose_ms;
-    out << "capture_steady_ns" << std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        frame.captured_at.time_since_epoch()).count());
+    out << "capture_steady_ns" << std::to_string(imca::steady_nanoseconds(frame.captured_at));
     out << "camera_ticks_100us" << std::to_string(frame.camera_ticks_100us)
-        << "camera_arrival_steady_ns" << std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(
-               frame.processing_started.time_since_epoch()).count())
+        << "camera_arrival_steady_ns" << std::to_string(imca::steady_nanoseconds(frame.processing_started))
         << "clock_reset_count" << std::to_string(frame.clock_reset_count)
         << "timestamp_regression_count" << std::to_string(frame.timestamp_regression_count)
         << "sync_valid" << int(frame.motion.has_value())

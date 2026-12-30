@@ -1,4 +1,5 @@
 // 独立离线播放器，不链接相机、串口或控制器。
+#include "recording_format.hpp"
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <chrono>
@@ -15,7 +16,8 @@ int main(int argc,char** argv) try {
         return 1;
     }
     const std::filesystem::path dir=argv[1];
-    std::ifstream index(dir/"frames.jsonl"), video(dir/"raw.mjpg",std::ios::binary);
+    std::ifstream index(dir/imca::recording::index_file);
+    std::ifstream video(dir/imca::recording::video_file,std::ios::binary);
     if (!index || !video) throw std::runtime_error("Cannot open frames.jsonl or raw.mjpg");
     std::string line;
     std::int64_t first=0, last=0;

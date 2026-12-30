@@ -1,4 +1,6 @@
 #include "track_pool.hpp"
+#include "detail/observation_rank.hpp"
+#include "outpost/lifecycle.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,15 +17,7 @@ constexpr double kEps = 1e-9;
 
 // 排列无关的确定性观测全序键（与 TargetTracker 保持一致，保证任意检测顺序产生一致起轨）。
 auto spawn_rank_key(const PlateMeasurement& obs) {
-    const bool is_outpost = obs.armor_class == ArmorClass::Outpost;
-    const bool known = obs.armor_class != ArmorClass::Unknown;
-    const bool full = obs.rotation.has_value();
-    const double cls_conf = known ? std::clamp(static_cast<double>(obs.class_confidence), 0.0, 1.0) : 0.0;
-    const double score = obs.quality * (known ? (0.5 + cls_conf) : 1.0);
-    const double neg_dist = -cv::norm(obs.center);
-    return std::tuple<bool, bool, bool, double, double, double, int, double, double, double, double>{
-        is_outpost, known, full, score, cls_conf, obs.quality, static_cast<int>(obs.armor_class),
-        neg_dist, obs.center[0], obs.center[1], obs.center[2]};
+    return std::tuple{obs.armor_class == ArmorClass::Outpost, detail::observation_rank_key(obs)};
 }
 
 double observation_quality_score(const PlateMeasurement& obs) {
@@ -80,13 +74,7 @@ void TrackPool::reset() {
 }
 
 double TrackPool::timeout_for(const ManagedTrack& track) const {
-    if (track.lifecycle == TrackLifecycle::Tentative) {
-        return config_.tentative_timeout_s;
-    }
-    if (track.dominant_class == ArmorClass::Outpost) {
-        return std::max(config_.coast_timeout_s, config_.outpost_coast_timeout_s);
-    }
-    return config_.coast_timeout_s;
+    return outpost::Lifecycle{track.dominant_class, config_}.timeout(track.lifecycle);
 }
 
 bool TrackPool::stronger_track(const ManagedTrack& a, const ManagedTrack& b,
@@ -96,7 +84,7 @@ bool TrackPool::stronger_track(const ManagedTrack& a, const ManagedTrack& b,
     if (primary_track_id) {
         const auto protected_primary = [&](const ManagedTrack& t) {
             return t.id == *primary_track_id && t.lifecycle != TrackLifecycle::Tentative &&
-                   (t.dominant_class == ArmorClass::Outpost || config_.protect_default_primary);
+                   outpost::Lifecycle{t.dominant_class, config_}.protect_primary();
         };
         const bool a_prim = protected_primary(a);
         const bool b_prim = protected_primary(b);
@@ -128,7 +116,7 @@ bool TrackPool::stronger_track(const ManagedTrack& a, const ManagedTrack& b,
 bool TrackPool::try_evict_for(ArmorClass incoming_class,
                               std::optional<std::uint64_t> primary_track_id) {
     if (tracks_.size() < config_.max_tracks) return true;
-    const bool incoming_outpost = incoming_class == ArmorClass::Outpost;
+    const outpost::Lifecycle incoming{incoming_class, config_};
 
     std::optional<std::size_t> victim;
     auto victim_key = [&](const ManagedTrack& t) {
@@ -142,17 +130,7 @@ bool TrackPool::try_evict_for(ArmorClass incoming_class,
     for (std::size_t i = 0; i < tracks_.size(); ++i) {
         const auto& t = tracks_[i];
         if (primary_track_id && t.id == *primary_track_id) continue;
-        // 非前哨站新生轨不允许挤掉任何已确认轨或前哨站待确认轨。
-        if (!incoming_outpost &&
-            (t.lifecycle == TrackLifecycle::Confirmed || t.dominant_class == ArmorClass::Outpost)) {
-            continue;
-        }
-        // 即使是前哨站新生轨，也不允许挤掉已确认的前哨站轨。
-        if (incoming_outpost &&
-            t.lifecycle == TrackLifecycle::Confirmed &&
-            t.dominant_class == ArmorClass::Outpost) {
-            continue;
-        }
+        if (!incoming.can_evict(t.dominant_class, t.lifecycle)) continue;
         if (!victim || victim_key(t) < victim_key(tracks_[*victim])) {
             victim = i;
         }
@@ -224,9 +202,9 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
         fresh.reserve(tracks_.size());
         for (auto& t : tracks_) {
             const bool expired = t.coast_s + safe_dt > timeout_for(t) + kEps;
-            const bool can_recover = t.dominant_class == ArmorClass::Outpost &&
-                !t.tracker.phase_locked() && t.id != primary_track_id && t.missed_frames > 0 &&
-                safe_dt <= config_.tentative_timeout_s && camera_origin && !observations.empty();
+            const bool can_recover = camera_origin && !observations.empty() &&
+                outpost::Lifecycle{t.dominant_class, config_}.recoverable(
+                    t.tracker.phase_locked(), t.id == primary_track_id, t.missed_frames, safe_dt);
             if (expired && !can_recover) {
                 ++result.expired;
                 continue;
@@ -256,8 +234,7 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
             for (std::size_t i = 0; i < tracks_.size(); ++i) {
                 // 只使用存活轨未认领、明确分类且有方向的当前观测。仍走全部几何门控、
                 // 联合关联和 EKF 更新，未真正命中则由步骤 3 的原超时检查删除。
-                if (i == fresh_count && (best_track || obs.armor_class != ArmorClass::Outpost ||
-                                         (!obs.rotation && !obs.yaw))) break;
+                if (i == fresh_count && (best_track || !outpost::recovery_candidate(obs))) break;
                 const auto& track = tracks_[i];
                 const auto raw_cost = track.tracker.match_cost(
                     obs, *camera_origin, safe_dt, config_.max_match_position_error_m);
@@ -353,9 +330,8 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
             result.total_associated += track.last_matches.size();
 
             if (track.lifecycle == TrackLifecycle::Tentative) {
-                const bool outpost_ready = (track.dominant_class == ArmorClass::Outpost) &&
-                                           (track.hit_frames >= config_.confirm_hits);
-                if (track.consecutive_hits >= config_.confirm_hits || outpost_ready) {
+                const outpost::Lifecycle policy{track.dominant_class, config_};
+                if (policy.confirmed(track.consecutive_hits, track.hit_frames)) {
                     track.lifecycle = TrackLifecycle::Confirmed;
                 }
             } else {
@@ -383,33 +359,21 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
     if (camera_origin && !observations.empty()) {
         // 在起轨（可能触发 tracks_ push_back 扩容或 erase 淘汰）前按值快照在锁主轨及已锁相保活前哨站轨的可见预测板心，
         // 即使 DecisionEngine 因换板超过 0.20s 暂时进入 LOST 清空了 primary_track_id，也能抑制同位旁路重轨。
-        std::vector<cv::Vec3d> protected_outpost_visible_plates;
-        std::vector<std::pair<ArmorClass, cv::Vec3d>> protected_default_visible_plates;
-        const double outpost_min_view_cos = outpost_association_config_
-            ? outpost_association_config_->min_view_cosine
-            : association_config_.min_view_cosine;
+        std::vector<std::pair<ArmorClass, cv::Vec3d>> protected_plates;
         if (config_.same_plate_spawn_suppress_distance_m > 0.0) {
             for (const auto& t : tracks_) {
                 const bool is_primary = primary_track_id && t.id == *primary_track_id;
                 if (t.lifecycle == TrackLifecycle::Tentative || !t.tracker.initialized()) continue;
-                if (t.dominant_class == ArmorClass::Outpost &&
-                    (is_primary || t.tracker.phase_locked())) {
-                    for (const auto& plate : t.tracker.active_tracker().plates()) {
-                        const cv::Vec3d view = *camera_origin - plate.center;
-                        const double view_norm = cv::norm(view);
-                        if (!std::isfinite(view_norm) || view_norm <= 1e-6) continue;
-                        if (plate.outward_normal().dot(view) < outpost_min_view_cos * view_norm) continue;
-                        protected_outpost_visible_plates.push_back(plate.center);
-                    }
-                } else if (config_.protect_default_primary &&
-                           is_primary && t.dominant_class != ArmorClass::Outpost) {
-                    for (const auto& plate : t.tracker.active_tracker().plates()) {
-                        const cv::Vec3d view = *camera_origin - plate.center;
-                        const double view_norm = cv::norm(view);
-                        if (!std::isfinite(view_norm) || view_norm <= 1e-6) continue;
-                        if (plate.outward_normal().dot(view) < association_config_.min_view_cosine * view_norm) continue;
-                        protected_default_visible_plates.emplace_back(t.dominant_class, plate.center);
-                    }
+                const outpost::Lifecycle policy{t.dominant_class, config_};
+                if (!policy.protect_plates(is_primary, t.tracker.phase_locked())) continue;
+                const double min_view_cos = policy.priority() && outpost_association_config_
+                    ? outpost_association_config_->min_view_cosine : association_config_.min_view_cosine;
+                for (const auto& plate : t.tracker.active_tracker().plates()) {
+                    const cv::Vec3d view = *camera_origin - plate.center;
+                    const double view_norm = cv::norm(view);
+                    if (!std::isfinite(view_norm) || view_norm <= 1e-6) continue;
+                    if (plate.outward_normal().dot(view) < min_view_cos * view_norm) continue;
+                    protected_plates.emplace_back(t.dominant_class, plate.center);
                 }
             }
         }
@@ -423,26 +387,10 @@ TrackPoolStep TrackPool::step(const std::vector<PlateMeasurement>& observations,
             if (!obs.rotation.has_value() && !obs.yaw) continue;
             // 逐观测前置过滤：抑制距受保护主轨可见预测板心 <= 门限的同位同类观测，
             // 其余超门限候选照常参与聚类与起轨，避免同 0.70 m 簇内远候选被连带跳过。
-            if (obs.armor_class == ArmorClass::Outpost && !protected_outpost_visible_plates.empty()) {
-                const bool near_protected_plate = std::any_of(
-                    protected_outpost_visible_plates.begin(), protected_outpost_visible_plates.end(),
-                    [&](const cv::Vec3d& plate_center) {
-                        return cv::norm(obs.center - plate_center) <= config_.same_plate_spawn_suppress_distance_m;
-                    });
-                if (near_protected_plate) continue;
-            }
-            if (obs.armor_class != ArmorClass::Outpost && !protected_default_visible_plates.empty()) {
-                const bool near_protected_plate = std::any_of(
-                    protected_default_visible_plates.begin(), protected_default_visible_plates.end(),
-                    [&](const auto& entry) {
-                        const bool compatible = entry.first == ArmorClass::Unknown ||
-                                                obs.armor_class == ArmorClass::Unknown ||
-                                                entry.first == obs.armor_class;
-                        return compatible &&
-                               cv::norm(obs.center - entry.second) <= config_.same_plate_spawn_suppress_distance_m;
-                    });
-                if (near_protected_plate) continue;
-            }
+            if (std::any_of(protected_plates.begin(), protected_plates.end(), [&](const auto& entry) {
+                    return outpost::same_spawn_class(entry.first, obs.armor_class) &&
+                           cv::norm(obs.center - entry.second) <= config_.same_plate_spawn_suppress_distance_m;
+                })) continue;
             unclaimed.push_back(j);
         }
         std::sort(unclaimed.begin(), unclaimed.end(), [&](std::size_t a, std::size_t b) {

@@ -1,5 +1,5 @@
 #pragma once
-#include "observation_frame.hpp"
+#include "camera_transform.hpp"
 #include "gimbal_mpc.hpp"
 #include "aim_reference.hpp"
 #include <condition_variable>

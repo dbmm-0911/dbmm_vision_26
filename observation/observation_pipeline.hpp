@@ -8,6 +8,19 @@
 
 namespace ekf {
 
+struct AppConfig;
+
+struct ObservationPipelineConfig {
+    LightBarConfig light_bar;
+    ArmorClassifierConfig classifier;
+    ArmorClass fallback_target_class;
+    std::optional<double> default_mount_pitch;
+    std::optional<double> outpost_mount_pitch;
+    PnPConfig pnp;
+    double prior_timeout;
+    CameraTransformConfig camera;
+};
+
 // 仅录制时保留。pnp 与精修后的检测一一对应，缺少位姿或解算失败时留空。
 struct ObservationTrace {
     std::vector<ArmorDetection> raw_detections;
@@ -27,6 +40,9 @@ struct ObservationResult {
 // 推理结束后在主线程运行。只读上一帧的跟踪状态，不更新跟踪器。
 class ObservationPipeline {
 public:
+    explicit ObservationPipeline(const ObservationPipelineConfig& config);
+    ObservationPipeline(const ObservationPipelineConfig& config, ArmorClassifier::ClassifyFn custom_classifier);
+    // 应用层提供兼容构造函数。
     explicit ObservationPipeline(const AppConfig& config);
     ObservationPipeline(const AppConfig& config, ArmorClassifier::ClassifyFn custom_classifier);
     void reset();
@@ -42,6 +58,8 @@ public:
                  ObservationTrace* trace = nullptr);
 
 private:
+    ObservationPipeline(ArmorClassifier classifier, const ObservationPipelineConfig& config);
+
     LightBarConfig light_bar_;
     ArmorClassifier classifier_;
     ArmorClass fallback_target_class_ = ArmorClass::Unknown;

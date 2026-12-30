@@ -1,4 +1,5 @@
 #include "frame_recording.hpp"
+#include "app_config.hpp"
 #include <opencv2/videoio.hpp>
 #include <cstdlib>
 #include <iostream>

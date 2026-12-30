@@ -32,6 +32,7 @@
 #include "frame_recording.hpp"
 #include "control_scheduler.hpp"
 #include "frame_pipeline.hpp"
+#include "frame_time.hpp"
 #include "timing_window.hpp"
 #include "gui_dispatch.hpp"
 
@@ -258,8 +259,7 @@ int run_tracking(int argc, char** argv, GuiDispatch& gui, const char* video_dir)
                 continue;
             }
             // 图像、姿态和 EKF 使用同一单调时钟，避免系统校时改变帧间隔。
-            const auto frame_time = static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(frame.captured_at.time_since_epoch()).count());
+            const auto frame_time = static_cast<std::uint64_t>(steady_nanoseconds(frame.captured_at));
             auto* recorder=session && session->active() ? &*session : nullptr;
             const auto frame_age = Seconds(Clock::now() - frame.captured_at).count();
             if (age_trace) age_trace << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count() << "," << frame_age * 1000 << "\n";

@@ -1,4 +1,5 @@
 #include "observation_pipeline.hpp"
+#include "app_config.hpp"
 
 #include <opencv2/calib3d.hpp>
 #include <stdexcept>

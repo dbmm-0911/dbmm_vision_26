@@ -7,33 +7,21 @@
 
 namespace ekf {
 
-ObservationPipeline::ObservationPipeline(const AppConfig& config)
-    : light_bar_(config.detector.light_bar),
-      classifier_(config.classifier),
-      fallback_target_class_(config.fallback_target_class),
-      default_mount_pitch_(!config.tracker.slots.empty()
-          ? std::optional<double>(config.tracker.slots.front().mount_pitch)
-          : std::nullopt),
-      outpost_mount_pitch_(config.outpost_tracker && !config.outpost_tracker->slots.empty()
-          ? std::optional<double>(config.outpost_tracker->slots.front().mount_pitch)
-          : std::nullopt),
-      calibration_(config.pnp),
-      prior_timeout_(config.gimbal.timeout_seconds), coordinates_(config.camera),
-      solver_(calibration_) {}
+ObservationPipeline::ObservationPipeline(const ObservationPipelineConfig& config)
+    : ObservationPipeline(ArmorClassifier(config.classifier), config) {}
 
-ObservationPipeline::ObservationPipeline(const AppConfig& config,
+ObservationPipeline::ObservationPipeline(const ObservationPipelineConfig& config,
                                          ArmorClassifier::ClassifyFn custom_classifier)
-    : light_bar_(config.detector.light_bar),
-      classifier_(config.classifier, std::move(custom_classifier)),
+    : ObservationPipeline(ArmorClassifier(config.classifier, std::move(custom_classifier)), config) {}
+
+ObservationPipeline::ObservationPipeline(ArmorClassifier classifier, const ObservationPipelineConfig& config)
+    : light_bar_(config.light_bar),
+      classifier_(std::move(classifier)),
       fallback_target_class_(config.fallback_target_class),
-      default_mount_pitch_(!config.tracker.slots.empty()
-          ? std::optional<double>(config.tracker.slots.front().mount_pitch)
-          : std::nullopt),
-      outpost_mount_pitch_(config.outpost_tracker && !config.outpost_tracker->slots.empty()
-          ? std::optional<double>(config.outpost_tracker->slots.front().mount_pitch)
-          : std::nullopt),
+      default_mount_pitch_(config.default_mount_pitch),
+      outpost_mount_pitch_(config.outpost_mount_pitch),
       calibration_(config.pnp),
-      prior_timeout_(config.gimbal.timeout_seconds), coordinates_(config.camera),
+      prior_timeout_(config.prior_timeout), coordinates_(config.camera),
       solver_(calibration_) {}
 
 void ObservationPipeline::reset() {
